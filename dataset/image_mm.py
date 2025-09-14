@@ -79,7 +79,7 @@ class ImageFolder_MM(Dataset):
                     d['data'] = transforms.CenterCrop(self.size)(d['data'])
         elif self.size is not None and self.resize==True:
             for d in input_list:
-                d['data'] = transforms.Resize(self.size)(d['data'])
+                d['data'] = transforms.Resize(self.size, interpolation=transforms.InterpolationMode.NEAREST)(d['data'])
         return input_list
 
 

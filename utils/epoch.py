@@ -43,7 +43,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
 
         out_net['likelihoods'] = likelihoods
         rd_loss = criterion(out_net, x1, x2)
-        secret_loss = criterion.secret_loss(out_net["x2_hat"] * mask, out_net_wrong["x2_hat"] * mask, x2 * mask)
+        secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
         
         out_criterion = {}
         out_criterion['loss'] = rd_loss['loss'] + secret_loss
@@ -116,7 +116,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
 
             out_net['likelihoods'] = likelihoods
             rd_loss = criterion(out_net, x1, x2)
-            secret_loss = criterion.secret_loss(out_net["x2_hat"] * mask, out_net_wrong["x2_hat"] * mask, x2 * mask)
+            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
             
             out_criterion = {}
             out_criterion['loss'] = rd_loss['loss'] + secret_loss
@@ -225,7 +225,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
 
             out_net['likelihoods'] = likelihoods
             rd_loss = criterion(out_net, x1, x2)
-            secret_loss = criterion.secret_loss(out_net["x2_hat"] * mask, out_net_wrong["x2_hat"] * mask, x2 * mask)
+            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
 
             out_criterion = {}
             out_criterion['loss'] = rd_loss['loss'] + secret_loss

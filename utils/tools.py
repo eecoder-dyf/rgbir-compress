@@ -75,10 +75,19 @@ class RateDistortionLoss_MM(nn.Module):
 
         return bpps
     
-    def secret_loss(self, output_correct, output_wrong, target):
-        mse_loss_correct = self.distro(output_correct, target)
-        mse_loss_wrong = self.distro(output_wrong, target)
-        s_loss = F.relu(mse_loss_correct - mse_loss_wrong + self.margin) * self.lmbda * self.lambda2 * 255 ** 2 
+    def secret_loss(self, output_correct, output_wrong, target, mask):
+        N, B, H, W = target.shape
+        num_pixels = N * H * W * B
+        valid_pixel = mask.sum()
+        output_correct = (output_correct * mask).clamp(-1, 2)
+        output_wrong = (output_wrong * mask).clamp(-1, 2)
+        target = (target * mask).clamp(-1, 2)
+        if valid_pixel == 0:
+            s_loss = self.margin * self.lmbda * self.lambda2 * 255 ** 2
+        else:
+            mse_loss_correct = self.distro(output_correct, target) * num_pixels / valid_pixel
+            mse_loss_wrong = self.distro(output_wrong, target) * num_pixels / valid_pixel
+            s_loss = F.relu(mse_loss_correct - mse_loss_wrong + self.margin) * self.lmbda * self.lambda2 * 255 ** 2
         return s_loss
 
 class TestPadding(object):
