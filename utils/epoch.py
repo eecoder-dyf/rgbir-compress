@@ -97,8 +97,9 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             x1 = d1['data'].to(rank)
             x2 = d2['data'].to(rank)
             mask = mask['data'].to(rank)
-            key_correct = torch.randint(0, 256, (1,), dtype=torch.long).to(rank)
-            key_wrong = torch.randint(0, 256, (1,), dtype=torch.long).to(rank)
+            bs = x1.size(0)
+            key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
+            key_wrong = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
             key_correct_cont = model.module.model_rgb.process_key(key_correct)
             key_wrong_cont = model.module.model_rgb.process_key(key_wrong)
             
@@ -165,5 +166,135 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
         for i, k in enumerate(bpp_dict.keys()):
             end = '\t' if i < len(bpp_dict) - 1 else '\n'
             print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end=end)
+
+    return Loss.avg
+
+
+def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms_ssim"):
+    device = next(model.parameters()).device
+    model.eval()
+    Loss = AverageMeter()
+    MSE_Loss = AverageMeter()
+    BPP_Loss = AverageMeter()
+    SEC_Loss = AverageMeter()
+    PSNR1 = AverageMeter()
+    PSNR2 = AverageMeter()
+    PSNR2_W = AverageMeter()
+    IQA1 = AverageMeter()
+    IQA2 = AverageMeter()
+    iqa = pyiqa.create_metric(metric, device=device)
+    iqa_name = iqa.metric_name
+    loop = tqdm(enumerate(dataloader), total=len(dataloader), ncols=100)
+
+    bpp_dict = {y: AverageMeter() for y in ['y1', 'y2', 'z1', 'z2']}
+
+    if logdir:
+        logdir.mkdir(parents=True, exist_ok=True)
+        csv_file = open(logdir / 'result.csv', 'w')
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(["file_name", "bpp", "psnr1", "psnr2", "psnr2_wrong", "ms-ssim1", "ms-ssim2", "iqa1", "iqa2"])
+
+    with torch.no_grad():
+        for i, d in loop:
+            d1, d2, mask = d[0], d[1], d[2]
+            x1 = d1['data'].to(device)
+            x2 = d2['data'].to(device)
+            mask = mask['data'].to(device)
+
+            key_correct = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
+            key_wrong = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
+            key_correct_cont = model.model_rgb.process_key(key_correct)
+            key_wrong_cont = model.model_rgb.process_key(key_wrong)
+
+            h, w = x1.shape[2], x1.shape[3]
+            Pad = TestPadding(h=h, w=w, p=64)
+            x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
+
+            y1_hat, x2_hat_ir, likelihoods = model.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
+            out_net = model.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_correct_cont)
+            out_net_wrong = model.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_wrong_cont)
+
+            out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
+            out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
+
+            # 保存图片
+            if logdir:
+                save_picture(out_net['x1_hat'], d1['file'][0], logdir, folder_name=d1['modal'][0])
+                save_picture(out_net['x2_hat'], d2['file'][0], logdir, folder_name=d2['modal'][0])
+                save_picture(out_net_wrong['x2_hat'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong")
+
+            out_net['likelihoods'] = likelihoods
+            rd_loss = criterion(out_net, x1, x2)
+            secret_loss = criterion.secret_loss(out_net["x2_hat"] * mask, out_net_wrong["x2_hat"] * mask, x2 * mask)
+
+            out_criterion = {}
+            out_criterion['loss'] = rd_loss['loss'] + secret_loss
+            out_criterion['mse_loss'] = rd_loss['mse_loss']
+            out_criterion['bpp_loss'] = rd_loss['bpp_loss']
+            out_criterion['secret_loss'] = secret_loss
+
+            Loss.update(out_criterion['loss'].item())
+            MSE_Loss.update(out_criterion['mse_loss'].item())
+            BPP_Loss.update(out_criterion['bpp_loss'].item())
+            SEC_Loss.update(out_criterion['secret_loss'].item())
+
+            bpps = criterion.compute_bpp(out_net)
+            for k in bpps.keys():
+                bpp_dict[k].update(bpps[k].item())
+
+            metric1 = compute_metrics(x1, out_net['x1_hat'])
+            metric2 = compute_metrics(x2, out_net['x2_hat'])
+            metric2_w = compute_metrics(x2 * mask, out_net_wrong['x2_hat'] * mask)
+            PSNR1.update(metric1['psnr-rgb'])
+            PSNR2.update(metric2['psnr-rgb'])
+            PSNR2_W.update(metric2_w['psnr-rgb'])
+
+            iqa1 = compute_iqa(metric=iqa, org=x1, rec=out_net['x1_hat'])
+            iqa2 = compute_iqa(metric=iqa, org=x2, rec=out_net['x2_hat'])
+            IQA1.update(iqa1)
+            IQA2.update(iqa2)
+
+            loop.set_description(f"Epoch {epoch}")
+
+            if logdir:
+                name = Path(d1['file'][0]).name
+                csv_writer.writerow([
+                    name,
+                    out_criterion['bpp_loss'].item() / 2,
+                    metric1['psnr-rgb'],
+                    metric2['psnr-rgb'],
+                    metric2_w['psnr-rgb'],
+                    iqa1,
+                    iqa2
+                ])
+
+    print(f'Test epoch {epoch}:'
+          f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
+          f'\tLoss: {Loss.avg:.3f} |'
+          f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
+          f'\tMSE loss: {MSE_Loss.avg:.5f} |'
+          f'\tSEC loss: {SEC_Loss.avg:.5f} |'
+          f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
+          f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
+          f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+          f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
+          f'\t{iqa_name}1: {IQA1.avg:.4f} |'
+          f'\t{iqa_name}2: {IQA2.avg:.4f}')
+
+    for k in bpp_dict.keys():
+        print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end='\t')
+    print('\n')
+
+    if logdir:
+        csv_writer.writerow([
+            'average',
+            BPP_Loss.avg / 2,
+            PSNR1.avg,
+            PSNR2.avg,
+            PSNR2_W.avg,
+            IQA1.avg,
+            IQA2.avg
+        ])
+        csv_file.close()
 
     return Loss.avg
