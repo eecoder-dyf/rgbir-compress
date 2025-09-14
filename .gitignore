@@ -1,0 +1,12 @@
+*.tar
+*.pth
+exp*
+__pycache__
+.idea
+.vscode
+*.png
+*.tiff
+*.jpg
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
