@@ -13,6 +13,8 @@ from compressai.models.base import (
     CompressionModel,
 )
 from compressai.models.google import ScaleHyperprior
+from compressai.zoo import bmshj2018_hyperprior
+from compressai.models.utils import remap_old_keys, update_registered_buffers
 from copy import deepcopy
 
 # --- FiLM生成器模块 (保持不变) ---
@@ -38,46 +40,42 @@ class FiLMGenerator(nn.Module):
 class FiLMSequential(nn.Module):
     """
     一个增强的包装器，它会自动在 nn.Sequential 模块的
-    GDN层 和/或 最后一个卷积/反卷积层 之后注入FiLM。
+    GDN层 和/或 第一个反卷积层前注入FiLM。
     """
     def __init__(self, sequential_module: nn.Sequential, condition_dim: int, film_after_last_conv: bool = False):
         super().__init__()
         self.sequential_module = sequential_module
         self.film_generators = nn.ModuleList()
         self.film_after_last_conv = film_after_last_conv
-        
+
         # 1. 为每个GDN层创建FiLM生成器
         for layer in self.sequential_module:
             if isinstance(layer, GDN):
-                num_features = num_features = layer.beta.size(0)
+                num_features = layer.beta.size(0)
                 self.film_generators.append(FiLMGenerator(condition_dim, num_features))
-        
-        # 2. (可选) 为最后一个卷积/反卷积层创建FiLM生成器
+
+        # 2. (可选) 为第一个反卷积层前创建FiLM生成器
         if self.film_after_last_conv:
-            last_conv_layer = None
-            for layer in reversed(self.sequential_module):
-                if isinstance(layer, (nn.Conv2d, nn.ConvTranspose2d)):
-                    last_conv_layer = layer
+            for layer in self.sequential_module:
+                if isinstance(layer, nn.ConvTranspose2d):
+                    num_features = layer.in_channels
+                    self.film_generators.append(FiLMGenerator(condition_dim, num_features))
                     break
-            if last_conv_layer:
-                num_features = last_conv_layer.out_channels
-                self.film_generators.append(FiLMGenerator(condition_dim, num_features))
 
     def forward(self, x, key):
         film_idx = 0
         for i, layer in enumerate(self.sequential_module):
+            # (可选) 在第一个反卷积层前应用FiLM
+            if self.film_after_last_conv and isinstance(layer, nn.ConvTranspose2d) and film_idx < len(self.film_generators):
+                gamma, beta = self.film_generators[film_idx](key)
+                x = x * gamma.unsqueeze(-1).unsqueeze(-1) + beta.unsqueeze(-1).unsqueeze(-1)
+                film_idx += 1
+
             x = layer(x)
-            
+
             # 在GDN层之后应用FiLM
             if isinstance(layer, GDN):
                 if film_idx < len(self.film_generators):
-                    gamma, beta = self.film_generators[film_idx](key)
-                    x = x * gamma.unsqueeze(-1).unsqueeze(-1) + beta.unsqueeze(-1).unsqueeze(-1)
-                    film_idx += 1
-            
-            # (可选) 在最后一个卷积/反卷积层之后应用FiLM
-            if self.film_after_last_conv and i == len(self.sequential_module) - 1:
-                 if film_idx < len(self.film_generators):
                     gamma, beta = self.film_generators[film_idx](key)
                     x = x * gamma.unsqueeze(-1).unsqueeze(-1) + beta.unsqueeze(-1).unsqueeze(-1)
                     film_idx += 1
@@ -233,11 +231,109 @@ class CryptoNet(CompressionModel):
             "likelihoods": {"y": y_likelihoods, "z": z_likelihoods},
         }
     
+    @classmethod
+    def from_pretrained(cls, pretrained_quality=3, **kwargs):
+        """
+        从预训练的 ScaleHyperprior 模型创建并初始化 CryptoNet
+        """
+        # 加载预训练的 ScaleHyperprior
+        pretrained = bmshj2018_hyperprior(quality=pretrained_quality, pretrained=True)
+        
+        # 从预训练模型获取 N 和 M
+        N = pretrained.N
+        M = pretrained.M
+        
+        # 创建 CryptoNet 实例
+        crypto_net = cls(N, M, **kwargs)
+        
+        # 用预训练权重初始化
+        crypto_net.init_from_scalehyperprior(pretrained)
+        
+        return crypto_net
+    
+    def init_from_scalehyperprior(self, pretrained_model):
+        """
+        用预训练的 ScaleHyperprior 模型初始化当前 CryptoNet 实例
+        """
+        # 1. 初始化 g_a_1 和 g_a_2 (从原 g_a 拷贝相同的权重)
+        pretrained_g_a = pretrained_model.g_a
+        
+        if len(pretrained_g_a) >= 4:  # 确保有足够的层
+            # 复制前两个卷积+GDN层到 g_a_1
+            self.g_a_1[0].load_state_dict(pretrained_g_a[0].state_dict())  # conv
+            self.g_a_1[1].load_state_dict(pretrained_g_a[1].state_dict())  # GDN
+            self.g_a_1[2].load_state_dict(pretrained_g_a[2].state_dict())  # conv
+            self.g_a_1[3].load_state_dict(pretrained_g_a[3].state_dict())  # GDN
+            
+            # 复制相同权重到 g_a_2 的底层模块
+            self.g_a_2.sequential_module[0].load_state_dict(pretrained_g_a[0].state_dict())
+            self.g_a_2.sequential_module[1].load_state_dict(pretrained_g_a[1].state_dict())
+            self.g_a_2.sequential_module[2].load_state_dict(pretrained_g_a[2].state_dict())
+            self.g_a_2.sequential_module[3].load_state_dict(pretrained_g_a[3].state_dict())
+        
+        # 2. 初始化 g_a (剩余层)
+        if len(pretrained_g_a) > 4:
+            for i, layer in enumerate(self.g_a):
+                if i + 4 < len(pretrained_g_a):
+                    layer.load_state_dict(pretrained_g_a[i + 4].state_dict())
+        
+        # 3. 初始化 g_s、g_s_1、g_s_2 (从原 g_s 拆分)
+        pretrained_g_s = pretrained_model.g_s
+        
+        # g_s (前面部分)
+        if len(pretrained_g_s) >= 4:
+            self.g_s[0].load_state_dict(pretrained_g_s[0].state_dict())  # deconv
+            self.g_s[1].load_state_dict(pretrained_g_s[1].state_dict())  # GDN
+            self.g_s[2].load_state_dict(pretrained_g_s[2].state_dict())  # deconv
+            self.g_s[3].load_state_dict(pretrained_g_s[3].state_dict())  # GDN
+        
+        # g_s_1 (后面部分)
+        if len(pretrained_g_s) > 4:
+            for i, layer in enumerate(self.g_s_1):
+                if i + 4 < len(pretrained_g_s):
+                    layer.load_state_dict(pretrained_g_s[i + 4].state_dict())
+        
+        # g_s_2 (复制 g_s_1 的权重作为初始化)
+        self.g_s_2.sequential_module[0].load_state_dict(self.g_s_1[0].state_dict())
+        self.g_s_2.sequential_module[1].load_state_dict(self.g_s_1[1].state_dict())
+        self.g_s_2.sequential_module[2].load_state_dict(self.g_s_1[2].state_dict())
+        
+        # 4. 初始化其他共享的模块
+        self.h_a.load_state_dict(pretrained_model.h_a.state_dict())
+        self.h_s.load_state_dict(pretrained_model.h_s.state_dict())
+        
+        # 5. 使用基类的 load_state_dict 处理 EntropyBottleneck 和 GaussianConditional
+        # 构造只包含这两个模块的 state_dict
+        entropy_state_dict = {}
+        gaussian_state_dict = {}
+        
+        pretrained_state = pretrained_model.state_dict()
+        for key, value in pretrained_state.items():
+            if key.startswith('entropy_bottleneck.'):
+                entropy_state_dict[key] = value
+            elif key.startswith('gaussian_conditional.'):
+                gaussian_state_dict[key] = value
+        
+        # 使用基类的 load_state_dict 方法加载
+        self.load_state_dict(entropy_state_dict, strict=False)
+        self.load_state_dict(gaussian_state_dict, strict=False)
+        
+        print("CryptoNet initialized from ScaleHyperprior pretrained weights")
+
 class Net(CompressionModel):
     def __init__(self, N=192, M=320, **kwargs):
         super().__init__(**kwargs)
         self.model_rgb = CryptoNet(N, M)
         self.model_ir = ScaleHyperprior(N, M)
+
+    @classmethod
+    def from_pretrained(cls, pretrained_quality=3, **kwargs):
+        model_rgb = CryptoNet.from_pretrained(pretrained_quality, **kwargs)
+        model_ir = bmshj2018_hyperprior(quality=pretrained_quality, pretrained=True)
+        net = cls(model_rgb.N, model_rgb.M, **kwargs)
+        net.model_rgb = model_rgb
+        net.model_ir = model_ir
+        return net
 
     def forward_encode(self, x1, x2, mask, key_cont):
         x2_masked = x2 * mask
@@ -271,5 +367,3 @@ if __name__ == "__main__":
 
     out = model(x, y, key_cont)
     print(out['x1_hat'].shape, out['x2_hat'].shape)
-    
-

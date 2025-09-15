@@ -69,7 +69,12 @@ def main(rank, world_size, args, port):
     init_start_event = torch.cuda.Event(enable_timing=True)
     init_end_event = torch.cuda.Event(enable_timing=True)
 
-    net = Net(N=192, M=320).to(rank)
+    if args.pretrained:
+        print("use pretrained model")
+        net = Net.from_pretrained(pretrained_quality=args.pretrained_quality).to(rank)
+    else:
+        net = Net(N=args.N, M=args.M).to(rank)
+    
     optimizer, aux_optimizer = configure_optimizers(net, args)
 
     reduce_scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, "min", factor=0.5, patience=30)

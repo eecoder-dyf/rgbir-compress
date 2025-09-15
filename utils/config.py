@@ -128,8 +128,15 @@ def parse_args(argv):
 
     parser.add_argument(
         '--pretrained',
-        type=str,
-        help='Load pretrained checkpoint name'
+        action='store_true',
+        help='Load pretrained checkpoint'
+    )
+
+    parser.add_argument(
+        "--pretrained-quality",
+        type=int,
+        default=8,
+        help="Pretrained quality (default: %(default)s)",
     )
 
     parser.add_argument(
