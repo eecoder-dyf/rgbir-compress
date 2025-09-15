@@ -79,9 +79,9 @@ class RateDistortionLoss_MM(nn.Module):
         N, B, H, W = target.shape
         num_pixels = N * H * W * B
         valid_pixel = mask.sum()
-        output_correct = (output_correct * mask).clamp(-1, 2)
-        output_wrong = (output_wrong * mask).clamp(-1, 2)
-        target = (target * mask).clamp(-1, 2)
+        output_correct = (output_correct * mask)
+        output_wrong = (output_wrong * mask)
+        target = (target * mask)
         if valid_pixel == 0:
             s_loss = self.margin * self.lmbda * self.lambda2 * 255 ** 2
         else:
