@@ -86,6 +86,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
     SEC_Loss = AverageMeter()
     PSNR1 = AverageMeter()
     PSNR2 = AverageMeter()
+    PSNR2_T = AverageMeter()
     PSNR2_W = AverageMeter()
     loop = tqdm(enumerate(dataloader), total=len(dataloader), dynamic_ncols=True) if rank == 0 else enumerate(dataloader)
 
@@ -135,10 +136,12 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
 
             metric1 = compute_metrics(x1, out_net['x1_hat'])
             metric2 = compute_metrics(x2, out_net['x2_hat'])
-            metric2_w = compute_metrics(x2 * mask, out_net_wrong['x2_hat'] * mask)
+            psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
+            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], x2, mask)
             PSNR1.update(metric1['psnr-rgb'])
             PSNR2.update(metric2['psnr-rgb'])
-            PSNR2_W.update(metric2_w['psnr-rgb'])
+            PSNR2_W.update(psnr2_w)
+            PSNR2_T.update(psnr2_t)
 
             if rank == 0:
                 loop.set_description(f"Epoch {epoch}")
@@ -150,6 +153,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
     PSNR1.reduce_tensor(rank)
     PSNR2.reduce_tensor(rank)
     PSNR2_W.reduce_tensor(rank)
+    PSNR2_T.reduce_tensor(rank)
     for k in bpp_dict.keys():
         bpp_dict[k].reduce_tensor(rank)
     if rank == 0:
@@ -161,7 +165,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             f'\tSEC loss: {SEC_Loss.avg:.5f} |'
             f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
             f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
-            f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |')
+            f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+            f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |')
         
         for i, k in enumerate(bpp_dict.keys()):
             end = '\t' if i < len(bpp_dict) - 1 else '\n'
@@ -179,6 +184,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
     SEC_Loss = AverageMeter()
     PSNR1 = AverageMeter()
     PSNR2 = AverageMeter()
+    PSNR2_T = AverageMeter()
     PSNR2_W = AverageMeter()
     IQA1 = AverageMeter()
     IQA2 = AverageMeter()
@@ -248,10 +254,12 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
 
             metric1 = compute_metrics(x1, out_net['x1_hat'])
             metric2 = compute_metrics(x2, out_net['x2_hat'])
-            metric2_w = compute_metrics(x2 * mask, out_net_wrong['x2_hat'] * mask)
+            psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
+            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], x2, mask)
             PSNR1.update(metric1['psnr-rgb'])
             PSNR2.update(metric2['psnr-rgb'])
-            PSNR2_W.update(metric2_w['psnr-rgb'])
+            PSNR2_T.update(psnr2_t)
+            PSNR2_W.update(psnr2_w)
 
             iqa1 = compute_iqa(metric=iqa, org=x1, rec=out_net['x1_hat'])
             iqa2 = compute_iqa(metric=iqa, org=x2, rec=out_net['x2_hat'])
@@ -267,7 +275,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
                     out_criterion['bpp_loss'].item() / 2,
                     metric1['psnr-rgb'],
                     metric2['psnr-rgb'],
-                    metric2_w['psnr-rgb'],
+                    psnr2_w,
+                    psnr2_t,
                     iqa1,
                     iqa2
                 ])
@@ -281,6 +290,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
           f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
           f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
           f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+          f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |'
           f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
           f'\t{iqa_name}1: {IQA1.avg:.4f} |'
           f'\t{iqa_name}2: {IQA2.avg:.4f}')
@@ -296,6 +306,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             PSNR1.avg,
             PSNR2.avg,
             PSNR2_W.avg,
+            PSNR2_T.avg,
             IQA1.avg,
             IQA2.avg
         ])

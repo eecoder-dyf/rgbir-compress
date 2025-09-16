@@ -208,3 +208,12 @@ def compute_iqa(metric, org: torch.Tensor, rec: torch.Tensor, max_val: int = 255
         org = org.repeat(1, 3, 1, 1)
     iqa = metric(org, rec)
     return iqa.item()
+
+def masked_psnr(output, target, mask):
+    output = output.clamp(0, 1)
+    target = target.clamp(0, 1)
+    if mask.sum() == 0:
+        return 100.0
+    else:
+        mse = (mask * (output - target) ** 2).sum() / mask.sum()
+        return 10 * math.log10(1/mse)
