@@ -38,8 +38,8 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         aux_optimizer.zero_grad()
 
         y1_hat, x2_hat_ir, likelihoods = model.module.forward_encode(x1, x2, mask, key_correct_cont)
-        out_net = model.module.forward_decode(mask, y1_hat, x2_hat_ir, key_correct_cont)
-        out_net_wrong = model.module.forward_decode(mask, y1_hat, x2_hat_ir, key_wrong_cont)
+        out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
+        out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
 
         out_net['likelihoods'] = likelihoods
         rd_loss = criterion(out_net, x1, x2)
@@ -108,8 +108,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
 
             y1_hat, x2_hat_ir, likelihoods = model.module.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
-            out_net = model.module.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_correct_cont)
-            out_net_wrong = model.module.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_wrong_cont)
+            out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
+            out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
 
             out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
             out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
@@ -211,8 +211,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
 
             y1_hat, x2_hat_ir, likelihoods = model.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
-            out_net = model.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_correct_cont)
-            out_net_wrong = model.forward_decode(mask_pad, y1_hat, x2_hat_ir, key_wrong_cont)
+            out_net = model.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
+            out_net_wrong = model.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
 
             out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
             out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
@@ -222,6 +222,10 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
                 save_picture(out_net['x1_hat'], d1['file'][0], logdir, folder_name=d1['modal'][0])
                 save_picture(out_net['x2_hat'], d2['file'][0], logdir, folder_name=d2['modal'][0])
                 save_picture(out_net_wrong['x2_hat'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong")
+                save_picture(out_net['x2_hat_rgb'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_rgb")
+                save_picture(out_net['x2_hat_ir'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_ir")
+                save_picture(out_net_wrong['x2_hat_ir'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong_ir")
+                save_picture(out_net_wrong['x2_hat_rgb'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong_rgb")
 
             out_net['likelihoods'] = likelihoods
             rd_loss = criterion(out_net, x1, x2)

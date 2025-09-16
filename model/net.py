@@ -347,13 +347,15 @@ class Net(CompressionModel):
 
         return y1_hat, x2_hat_ir, likelihoods
     
-    def forward_decode(self, mask, y1_hat, x2_hat_ir, key_cont):
+    def forward_decode(self, y1_hat, x2_hat_ir, key_cont):
         x1_hat, x2_hat_rgb = self.model_rgb.forward_decode(y1_hat, key_cont)
-        x2_hat = x2_hat_rgb * mask + x2_hat_ir * (1 - mask)
+        x2_hat = x2_hat_rgb + x2_hat_ir
 
         return {
             "x1_hat": x1_hat,
             "x2_hat": x2_hat,
+            "x2_hat_rgb": x2_hat_rgb,
+            "x2_hat_ir": x2_hat_ir,
         }
 
 

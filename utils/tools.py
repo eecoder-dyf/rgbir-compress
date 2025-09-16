@@ -79,15 +79,18 @@ class RateDistortionLoss_MM(nn.Module):
         N, B, H, W = target.shape
         num_pixels = N * H * W * B
         valid_pixel = mask.sum()
-        output_correct = (output_correct * mask)
-        output_wrong = (output_wrong * mask)
-        target = (target * mask)
+        output_correct_mask = (output_correct * mask)
+        output_wrong_mask = (output_wrong * mask)
+        target_mask = (target * mask)
+        output_wrong_out = (output_wrong * (1 - mask))
+        target_out = (target * (1 - mask))
         if valid_pixel == 0:
             s_loss = self.margin * self.lmbda * self.lambda2 * 255 ** 2
         else:
-            mse_loss_correct = self.distro(output_correct, target) * num_pixels / valid_pixel
-            mse_loss_wrong = self.distro(output_wrong, target) * num_pixels / valid_pixel
-            s_loss = F.relu(mse_loss_correct - mse_loss_wrong + self.margin) * self.lmbda * self.lambda2 * 255 ** 2
+            mse_loss_correct = self.distro(output_correct_mask, target_mask) * num_pixels / valid_pixel
+            mse_loss_wrong = self.distro(output_wrong_mask, target_mask) * num_pixels / valid_pixel
+            mse_loss_wrong_out = self.distro(output_wrong_out, target_out) 
+            s_loss = F.relu(mse_loss_correct - mse_loss_wrong + self.margin) * self.lmbda * self.lambda2 * 255 ** 2 + mse_loss_wrong_out * self.lmbda * 255 ** 2
         return s_loss
 
 class TestPadding(object):
