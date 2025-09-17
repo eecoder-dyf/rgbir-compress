@@ -166,6 +166,13 @@ def parse_args(argv):
         help='N for the compression model'
     )
 
+    parser.add_argument(
+        '--patience',
+        type=int,
+        default=10,
+        help='Patience for reduce learning rate(default: %(default)s)'
+    )
+
 
     args = parser.parse_args(argv)
     return args

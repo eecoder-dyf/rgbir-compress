@@ -85,7 +85,7 @@ class RateDistortionLoss_MM(nn.Module):
         output_wrong_out = (output_wrong * (1 - mask))
         target_out = (target * (1 - mask))
         if valid_pixel == 0:
-            s_loss = self.margin * self.lmbda * self.lambda2 * 255 ** 2
+            s_loss = self.margin * self.lmbda * self.lambda2 * 255 ** 2 + mse_loss_wrong_out * self.lmbda * 255 ** 2
         else:
             mse_loss_correct = self.distro(output_correct_mask, target_mask) * num_pixels / valid_pixel
             mse_loss_wrong = self.distro(output_wrong_mask, target_mask) * num_pixels / valid_pixel
