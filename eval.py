@@ -128,7 +128,7 @@ def regular_test(args):
         device = 'cpu'
         print("use cpu to inference")
 
-    criterion = RateDistortionLoss_MM(lmbda=args.lmbda)
+    criterion = RateDistortionLoss_MM(lmbda=args.lmbda, lambda2=args.lambda2)
     checkpoint = args.load_checkpoint
 
     if os.path.exists(checkpoint):
