@@ -32,6 +32,7 @@ def setup(rank, world_size, port=12365):
     os.environ['MASTER_PORT'] = str(port)
 
     # initialize the process group
+    torch.cuda.set_device(rank)
     dist.init_process_group("nccl", rank=rank, world_size=world_size)
 
 def cleanup():
@@ -65,7 +66,6 @@ def main(rank, world_size, args, port):
 
     
     # my_auto_wrap_policy = functools.partial(size_based_auto_wrap_policy, min_num_params=1000)
-    torch.cuda.set_device(rank)
     init_start_event = torch.cuda.Event(enable_timing=True)
     init_end_event = torch.cuda.Event(enable_timing=True)
 
