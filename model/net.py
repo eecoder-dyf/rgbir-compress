@@ -331,6 +331,7 @@ class Net(CompressionModel):
         model_rgb = CryptoNet.from_pretrained(pretrained_quality, **kwargs)
         model_ir = bmshj2018_hyperprior(quality=pretrained_quality, pretrained=True)
         net = cls(model_rgb.N, model_rgb.M, **kwargs)
+        print("model with N, M:", model_rgb.N, model_rgb.M)
         net.model_rgb = model_rgb
         net.model_ir = model_ir
         return net

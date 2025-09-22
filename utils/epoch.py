@@ -21,6 +21,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
     MSE_Loss = AverageMeter()
     BPP_Loss = AverageMeter()
     SEC_Loss = AverageMeter()
+    SEC_MSE_Loss = AverageMeter()
     loop = tqdm(enumerate(dataloader), total=len(dataloader), dynamic_ncols=True) if rank == 0 else enumerate(dataloader)
     if sampler:
         sampler.set_epoch(epoch)
@@ -46,10 +47,11 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
         
         out_criterion = {}
-        out_criterion['loss'] = rd_loss['loss'] + secret_loss
+        out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]
         out_criterion['mse_loss'] = rd_loss['mse_loss']
         out_criterion['bpp_loss'] = rd_loss['bpp_loss']
-        out_criterion['secret_loss'] = secret_loss
+        out_criterion['secret_loss'] = secret_loss["secret_loss"]
+        out_criterion['sec_mse_loss'] = secret_loss["mse_loss"]
 
         out_criterion['loss'].backward()
         optimizer.step()
@@ -62,13 +64,15 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         MSE_Loss.update(out_criterion['mse_loss'].item())
         BPP_Loss.update(out_criterion['bpp_loss'].item())
         SEC_Loss.update(out_criterion['secret_loss'].item())
+        SEC_MSE_Loss.update(out_criterion['sec_mse_loss'].item())
 
         if rank == 0:
             disp_dict = {
                 'loss': f'{Loss.avg:.3f}',
                 'bpp': f'{BPP_Loss.avg:.3f}',
-                'mse': f'{MSE_Loss.avg:.4f}',
+                'mse': f'{MSE_Loss.avg:.4e}',
                 'sec': f'{SEC_Loss.avg:.4f}',
+                'sec_mse': f'{SEC_MSE_Loss.avg:.4f}',
                 'aux': f'{AUX_Loss.avg:.0f}',
             }
             loop.set_description(f"Epoch {epoch}")
@@ -80,10 +84,12 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
 
 def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
     model.eval()
+    torch.manual_seed(3407)
     Loss = AverageMeter()
     MSE_Loss = AverageMeter()
     BPP_Loss = AverageMeter()
     SEC_Loss = AverageMeter()
+    SEC_MSE_Loss = AverageMeter()
     PSNR1 = AverageMeter()
     PSNR2 = AverageMeter()
     PSNR2_T = AverageMeter()
@@ -120,15 +126,17 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
             
             out_criterion = {}
-            out_criterion['loss'] = rd_loss['loss'] + secret_loss
+            out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]
+            out_criterion['secret_loss'] = secret_loss["secret_loss"]
+            out_criterion['sec_mse_loss'] = secret_loss["mse_loss"]
             out_criterion['mse_loss'] = rd_loss['mse_loss']
             out_criterion['bpp_loss'] = rd_loss['bpp_loss']
-            out_criterion['secret_loss'] = secret_loss
 
             Loss.update(out_criterion['loss'].item())
             MSE_Loss.update(out_criterion['mse_loss'].item())
             BPP_Loss.update(out_criterion['bpp_loss'].item())
             SEC_Loss.update(out_criterion['secret_loss'].item())
+            SEC_MSE_Loss.update(out_criterion['sec_mse_loss'].item() if hasattr(out_criterion['sec_mse_loss'], 'item') else out_criterion['sec_mse_loss'])
 
             bpps = criterion.compute_bpp(out_net)
             for k in bpps.keys():
@@ -158,16 +166,16 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
         bpp_dict[k].reduce_tensor(rank)
     if rank == 0:
         print(f'Test epoch {epoch}:'
-            f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
-            f'\tLoss: {Loss.avg:.3f} |'
-            f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
-            f'\tMSE loss: {MSE_Loss.avg:.5f} |'
-            f'\tSEC loss: {SEC_Loss.avg:.5f} |'
-            f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
-            f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
-            f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
-            f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |')
-        
+              f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
+              f'\tLoss: {Loss.avg:.3f} |'
+              f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
+              f'\tMSE loss: {MSE_Loss.avg:.5f} |'
+              f'\tSEC loss: {SEC_Loss.avg:.5f} |'
+              f'\tSEC_MSE loss: {SEC_MSE_Loss.avg:.5f} |'
+              f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
+              f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
+              f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+              f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |')
         for i, k in enumerate(bpp_dict.keys()):
             end = '\t' if i < len(bpp_dict) - 1 else '\n'
             print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end=end)
@@ -178,10 +186,12 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
 def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms_ssim"):
     device = next(model.parameters()).device
     model.eval()
+    torch.manual_seed(3407)
     Loss = AverageMeter()
     MSE_Loss = AverageMeter()
     BPP_Loss = AverageMeter()
     SEC_Loss = AverageMeter()
+    SEC_MSE_Loss = AverageMeter()
     PSNR1 = AverageMeter()
     PSNR2 = AverageMeter()
     PSNR2_T = AverageMeter()
@@ -238,15 +248,17 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
 
             out_criterion = {}
-            out_criterion['loss'] = rd_loss['loss'] + secret_loss
+            out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]
+            out_criterion['secret_loss'] = secret_loss["secret_loss"]
+            out_criterion['sec_mse_loss'] = secret_loss["mse_loss"]
             out_criterion['mse_loss'] = rd_loss['mse_loss']
             out_criterion['bpp_loss'] = rd_loss['bpp_loss']
-            out_criterion['secret_loss'] = secret_loss
 
             Loss.update(out_criterion['loss'].item())
             MSE_Loss.update(out_criterion['mse_loss'].item())
             BPP_Loss.update(out_criterion['bpp_loss'].item())
             SEC_Loss.update(out_criterion['secret_loss'].item())
+            SEC_MSE_Loss.update(out_criterion['sec_mse_loss'].item() if hasattr(out_criterion['sec_mse_loss'], 'item') else out_criterion['sec_mse_loss'])
 
             bpps = criterion.compute_bpp(out_net)
             for k in bpps.keys():
@@ -282,18 +294,19 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
                 ])
 
     print(f'Test epoch {epoch}:'
-          f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
-          f'\tLoss: {Loss.avg:.3f} |'
-          f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
-          f'\tMSE loss: {MSE_Loss.avg:.5f} |'
-          f'\tSEC loss: {SEC_Loss.avg:.5f} |'
-          f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
-          f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
-          f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
-          f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |'
-          f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
-          f'\t{iqa_name}1: {IQA1.avg:.4f} |'
-          f'\t{iqa_name}2: {IQA2.avg:.4f}')
+        f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
+        f'\tLoss: {Loss.avg:.3f} |'
+        f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
+        f'\tMSE loss: {MSE_Loss.avg:.5f} |'
+        f'\tSEC loss: {SEC_Loss.avg:.5f} |'
+        f'\tSEC_MSE loss: {SEC_MSE_Loss.avg:.5f} |'
+        f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
+        f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
+        f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+        f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |'
+        f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
+        f'\t{iqa_name}1: {IQA1.avg:.4f} |'
+        f'\t{iqa_name}2: {IQA2.avg:.4f}')
 
     for k in bpp_dict.keys():
         print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end='\t')
@@ -308,7 +321,9 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             PSNR2_W.avg,
             PSNR2_T.avg,
             IQA1.avg,
-            IQA2.avg
+            IQA2.avg,
+            SEC_Loss.avg,
+            SEC_MSE_Loss.avg
         ])
         csv_file.close()
 
