@@ -114,7 +114,7 @@ def parse_args(argv):
     return args
 
 def regular_test(args):
-    val_dataset = ImageFolder_MM(root=args.dataset, split=args.split, size=args.test_patch_size, channels=3, modal_list=['visible', 'infrared', 'mask'], resize=True)
+    val_dataset = ImageFolder_MM(root=args.dataset, split=args.split, size=args.test_patch_size, channels=3, modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
     val_loader = DataLoader(val_dataset, batch_size=1, num_workers=1, shuffle=False, pin_memory=True)
 
     net = Net(N=args.NM[0], M=args.NM[1])   

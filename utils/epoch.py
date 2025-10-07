@@ -26,10 +26,11 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
     if sampler:
         sampler.set_epoch(epoch)
     for i, d in loop:
-        d1, d2, mask = d[0], d[1], d[2]
+        d1, d2, mask, fake_d2 = d[0], d[1], d[2], d[3]
         x1 = d1['data'].to(rank)
         x2 = d2['data'].to(rank)
         mask = mask['data'].to(rank)
+        fake_x2 = fake_d2['data'].to(rank)
         bs = x1.size(0)
         key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
         key_wrong = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
@@ -44,7 +45,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
 
         out_net['likelihoods'] = likelihoods
         rd_loss = criterion(out_net, x1, x2)
-        secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
+        secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask, fake_output=fake_x2)
         
         out_criterion = {}
         out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]
@@ -100,7 +101,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
 
     with torch.no_grad():
         for i, d in loop:
-            d1, d2, mask = d[0], d[1], d[2]
+            d1, d2, mask, fake_d2 = d[0], d[1], d[2], d[3]
+            fake_x2 = fake_d2['data'].to(rank)
             x1 = d1['data'].to(rank)
             x2 = d2['data'].to(rank)
             mask = mask['data'].to(rank)
@@ -122,8 +124,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
 
             out_net['likelihoods'] = likelihoods
+            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask, fake_output=fake_x2)
             rd_loss = criterion(out_net, x1, x2)
-            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
             
             out_criterion = {}
             out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]
@@ -212,7 +214,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
 
     with torch.no_grad():
         for i, d in loop:
-            d1, d2, mask = d[0], d[1], d[2]
+            d1, d2, mask, fake_d2 = d[0], d[1], d[2], d[3]
+            fake_x2 = fake_d2['data'].to(device)
             x1 = d1['data'].to(device)
             x2 = d2['data'].to(device)
             mask = mask['data'].to(device)
@@ -244,8 +247,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
                 save_picture(out_net_wrong['x2_hat_rgb'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong_rgb")
 
             out_net['likelihoods'] = likelihoods
+            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask, fake_output=fake_x2)
             rd_loss = criterion(out_net, x1, x2)
-            secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask)
 
             out_criterion = {}
             out_criterion['loss'] = rd_loss['loss'] + secret_loss["loss"]

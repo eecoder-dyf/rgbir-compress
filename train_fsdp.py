@@ -54,9 +54,9 @@ def main(rank, world_size, args, port):
                 os.system(f"cp -r ./model {args.exp_name}")
 
     train_dataset = ImageFolder_MM(root=args.dataset, split='train', size=args.patch_size, channels=3,
-                                   modal_list=['visible', 'infrared', 'mask'], resize=True)
+                                   modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
     val_dataset = ImageFolder_MM(root=args.dataset, split='val', size=args.test_patch_size, channels=3,
-                                 modal_list=['visible', 'infrared', 'mask'], resize=True)
+                                 modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
     train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
     val_sampler = DistributedSampler(val_dataset, num_replicas=world_size, rank=rank, shuffle=False)
 
