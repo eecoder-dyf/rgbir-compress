@@ -75,7 +75,7 @@ class RateDistortionLoss_MM(nn.Module):
 
         return bpps
     
-    def secret_loss(self, output_correct, output_wrong, target, mask, fake_output=None):
+    def secret_loss(self, output_correct, output_wrong, target, mask, fake_output):
         N, B, H, W = target.shape
         num_pixels = N * H * W * B
         valid_pixel = mask.sum()
@@ -92,13 +92,9 @@ class RateDistortionLoss_MM(nn.Module):
             s_loss["mse_loss"] = mse_loss_wrong_out * self.lmbda * 255 ** 2
         else:
             mse_loss_correct = self.distro(output_correct_mask, target_mask) * num_pixels / valid_pixel
-            mse_loss_wrong = self.distro(output_wrong_mask, target_mask) * num_pixels / valid_pixel
             mse_loss_wrong_out = self.distro(output_wrong_out, target_out) 
-            if fake_output is not None:
-                mse_loss_fake = self.distro(output_wrong_mask, fake_output_mask) * num_pixels / valid_pixel
-                s_loss["secret_loss"] = mse_loss_fake * self.lmbda * self.lambda2 * 255 ** 2
-            else:
-                s_loss["secret_loss"] = F.relu(self.margin - mse_loss_wrong + mse_loss_correct) * self.lmbda * self.lambda2 * 255 ** 2
+            mse_loss_fake = self.distro(output_wrong_mask, fake_output_mask) * num_pixels / valid_pixel
+            s_loss["secret_loss"] = mse_loss_fake * self.lmbda * self.lambda2 * 255 ** 2
             s_loss["mse_loss"] = (mse_loss_wrong_out + mse_loss_correct) * self.lmbda * 255 ** 2
         s_loss["loss"] = s_loss["secret_loss"] + s_loss["mse_loss"]
         return s_loss
