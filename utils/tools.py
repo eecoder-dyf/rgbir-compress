@@ -95,7 +95,7 @@ class RateDistortionLoss_MM(nn.Module):
             mse_loss_wrong_out = self.distro(output_wrong_out, target_out) 
             mse_loss_fake = self.distro(output_wrong_mask, fake_output_mask) * num_pixels / valid_pixel
             s_loss["secret_loss"] = mse_loss_fake * self.lmbda * self.lambda2 * 255 ** 2
-            s_loss["mse_loss"] = (mse_loss_wrong_out + mse_loss_correct) * self.lmbda * 255 ** 2
+            s_loss["mse_loss"] = (mse_loss_wrong_out + mse_loss_correct) * self.lmbda * self.lambda2 * 255 ** 2
         s_loss["loss"] = s_loss["secret_loss"] + s_loss["mse_loss"]
         return s_loss
 
