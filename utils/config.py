@@ -102,15 +102,9 @@ def parse_args(argv):
         '--lambda',
         dest='lmbda',
         type=float,
-        default=1e-2,
+        nargs="+",
+        default=(0.01,1.0),
         help='Bit-rate distortion parameter (default: %(default)s)'
-    )
-
-    parser.add_argument(
-        '--lambda2',
-        type=float,
-        default=0.1,
-        help='Secret loss lambda (default: %(default)s)'
     )
 
     parser.add_argument(

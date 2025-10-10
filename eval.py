@@ -50,15 +50,9 @@ def parse_args(argv):
         '--lambda',
         dest='lmbda',
         type=float,
-        default=1e-2,
+        nargs="+",
+        default=(0.01,1.0),
         help='Bit-rate distortion parameter (default: %(default)s)'
-    )
-
-    parser.add_argument(
-        '--lambda2',
-        type=float,
-        default=0.1,
-        help='Secret loss lambda (default: %(default)s)'
     )
 
     parser.add_argument(
@@ -128,7 +122,7 @@ def regular_test(args):
         device = 'cpu'
         print("use cpu to inference")
 
-    criterion = RateDistortionLoss_MM(lmbda=args.lmbda, lambda2=args.lambda2)
+    criterion = RateDistortionLoss_MM(lmbda=args.lmbda[0], lambda2=args.lmbda[1])
     checkpoint = args.load_checkpoint
 
     if os.path.exists(checkpoint):
