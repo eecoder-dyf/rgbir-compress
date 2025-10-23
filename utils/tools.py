@@ -40,11 +40,25 @@ class AverageMeter:
         dist.all_reduce(self.sum, op=dist.ReduceOp.SUM)
         self.avg = self.sum / self.count
 
+class SSIMLoss(nn.Module):
+    """
+    计算结构相似性损失 (1 - SSIM)
+    """
+    def __init__(self, window_size: int = 11, max_val: float = 1.0):
+        super().__init__()
+        self.window_size = window_size
+        self.max_val = max_val
+
+    def forward(self, img1: torch.Tensor, img2: torch.Tensor) -> torch.Tensor:
+        # kornia.losses.ssim_loss 返回 1 - ssim
+        return kornia.losses.ssim_loss(img1, img2, self.window_size, max_val=self.max_val, reduction='mean')
+
 
 class RateDistortionLoss_MM(nn.Module):
     def __init__(self, lmbda=1e-2, lambda2=1):
         super().__init__()
         self.distro = nn.MSELoss()
+        self.distro2 = SSIMLoss()
         self.lmbda = lmbda
         self.lambda2 = lambda2
         self.margin = 1.0
@@ -94,8 +108,9 @@ class RateDistortionLoss_MM(nn.Module):
             mse_loss_correct = self.distro(output_correct_mask, target_mask) * num_pixels / valid_pixel
             mse_loss_wrong_out = self.distro(output_wrong_out, target_out) 
             mse_loss_fake = self.distro(output_wrong_mask, fake_output_mask) * num_pixels / valid_pixel
-            s_loss["secret_loss"] = mse_loss_fake * self.lmbda * self.lambda2 * 255 ** 2
-            s_loss["mse_loss"] = (mse_loss_wrong_out + mse_loss_correct) * self.lmbda * self.lambda2 * 255 ** 2
+            ssim_loss_fake = self.distro2(output_wrong_mask, fake_output_mask) * num_pixels / valid_pixel
+            s_loss["secret_loss"] = mse_loss_fake * self.lmbda * 255 ** 2  + ssim_loss_fake * self.lmbda * self.lambda2 * 255 ** 2
+            s_loss["mse_loss"] = (mse_loss_wrong_out + mse_loss_correct) * self.lmbda * 255 ** 2
         s_loss["loss"] = s_loss["secret_loss"] + s_loss["mse_loss"]
         return s_loss
 
