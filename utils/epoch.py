@@ -39,9 +39,9 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         optimizer.zero_grad()
         aux_optimizer.zero_grad()
 
-        y1_hat, x2_hat_ir, likelihoods = model.module.forward_encode(x1, x2, mask, key_correct_cont)
-        out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
-        out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
+        y1_hat, x2_hat_ir, gdn2_out, likelihoods = model.module.forward_encode(x1, x2, mask, key_correct_cont)
+        out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont, gdn2_out)
+        out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont, gdn2_out)
 
         out_net['likelihoods'] = likelihoods
         rd_loss = criterion(out_net, x1, x2)
@@ -116,9 +116,9 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             Pad = TestPadding(h=h, w=w, p=64)
             x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
 
-            y1_hat, x2_hat_ir, likelihoods = model.module.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
-            out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
-            out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
+            y1_hat, x2_hat_ir, gdn2_out, likelihoods = model.module.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
+            out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont, gdn2_out)
+            out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont, gdn2_out)
 
             out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
             out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
@@ -147,7 +147,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             metric1 = compute_metrics(x1, out_net['x1_hat'])
             metric2 = compute_metrics(x2, out_net['x2_hat'])
             psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
-            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], x2, mask)
+            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], fake_x2, mask)
             PSNR1.update(metric1['psnr-rgb'])
             PSNR2.update(metric2['psnr-rgb'])
             PSNR2_W.update(psnr2_w)
@@ -229,9 +229,9 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             Pad = TestPadding(h=h, w=w, p=64)
             x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
 
-            y1_hat, x2_hat_ir, likelihoods = model.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
-            out_net = model.forward_decode(y1_hat, x2_hat_ir, key_correct_cont)
-            out_net_wrong = model.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont)
+            y1_hat, x2_hat_ir, gdn2_out, likelihoods = model.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
+            out_net = model.forward_decode(y1_hat, x2_hat_ir, key_correct_cont, gdn2_out)
+            out_net_wrong = model.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont, gdn2_out)
 
             out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
             out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
@@ -270,7 +270,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             metric1 = compute_metrics(x1, out_net['x1_hat'])
             metric2 = compute_metrics(x2, out_net['x2_hat'])
             psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
-            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], x2, mask)
+            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], fake_x2, mask)
             PSNR1.update(metric1['psnr-rgb'])
             PSNR2.update(metric2['psnr-rgb'])
             PSNR2_T.update(psnr2_t)

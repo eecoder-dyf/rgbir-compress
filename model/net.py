@@ -157,6 +157,11 @@ class CryptoNet(CompressionModel):
 
         self.defuse_conv = conv(N, 2 * N, kernel_size=1, stride=1)
 
+        self.embed_x3_conv = nn.Sequential(
+            conv(2 * N, N, kernel_size=3, stride=1),
+            nn.LeakyReLU(inplace=True),
+        )
+
         self.entropy_bottleneck = EntropyBottleneck(N)
         self.gaussian_conditional = GaussianConditional(None)
 
@@ -196,9 +201,11 @@ class CryptoNet(CompressionModel):
 
         return y_hat, likelihoods
 
-    def forward_decode(self, y_hat, key_cont):
+    def forward_decode(self, y_hat, key_cont, y3_gdn2_out):
         defused = self.g_s(y_hat)
         defused1, defused2 = self.defuse_conv(defused).chunk(2, 1)
+
+        defused2 = self.embed_x3_conv(torch.cat([defused2, y3_gdn2_out], dim=1))
 
         x1_hat = self.g_s_1(defused1)
         x2_hat = self.g_s_2(defused2, key_cont)
@@ -326,6 +333,36 @@ class Net(CompressionModel):
         self.model_rgb = CryptoNet(N, M)
         self.model_ir = ScaleHyperprior(N, M)
 
+    def _get_hs_second_gdn_module(self):
+        """
+        返回 model_ir.g_s 中的第二个 GDN 层（0-based索引的第2个）。
+        """
+        assert hasattr(self.model_ir, "g_s"), "model_ir 没有 g_s 模块"
+        gdn_indices = [i for i, m in enumerate(self.model_ir.g_s) if isinstance(m, GDN)]
+        if len(gdn_indices) < 2:
+            raise RuntimeError("model_ir.g_s 中少于 2 个 GDN 层，无法获取第二个 GDN 的输出")
+        return self.model_ir.g_s[gdn_indices[1]]
+
+    def _forward_ir_with_gdn2(self, x):
+        """
+        前向时临时注册 hook，捕获 h_s 的第二个 GDN 输出。
+        返回: (out_ir, hs_gdn2_out_tensor)
+        """
+        saved = {}
+
+        def hook_fn(module, inp, out):
+            # 不 detach，保留梯度，便于将来把该特征用于下游计算
+            saved["gdn2_out"] = out
+
+        gdn2 = self._get_hs_second_gdn_module()
+        handle = gdn2.register_forward_hook(hook_fn)
+        try:
+            out_ir = self.model_ir(x)
+        finally:
+            handle.remove()
+
+        return out_ir, saved.get("gdn2_out", None)
+
     @classmethod
     def from_pretrained(cls, pretrained_quality=3, **kwargs):
         model_rgb = CryptoNet.from_pretrained(pretrained_quality, **kwargs)
@@ -341,15 +378,16 @@ class Net(CompressionModel):
         x2_unmasked = x2 * (1 - mask)
 
         y1_hat, likelihoods1 = self.model_rgb.forward_encode(x1, x2_masked, key_cont)
-        out_ir = self.model_ir(x2_unmasked)
+        # out_ir = self.model_ir(x2_unmasked)
+        out_ir, gdn2_out = self._forward_ir_with_gdn2(x2_unmasked)
         x2_hat_ir = out_ir["x_hat"]
         likelihoods = {"y1": likelihoods1["y"], "z1": likelihoods1["z"],
                        "y2": out_ir["likelihoods"]["y"], "z2": out_ir["likelihoods"]["z"]}
 
-        return y1_hat, x2_hat_ir, likelihoods
-    
-    def forward_decode(self, y1_hat, x2_hat_ir, key_cont):
-        x1_hat, x2_hat_rgb = self.model_rgb.forward_decode(y1_hat, key_cont)
+        return y1_hat, x2_hat_ir, gdn2_out, likelihoods
+
+    def forward_decode(self, y1_hat, x2_hat_ir, key_cont, gdn2_out):
+        x1_hat, x2_hat_rgb = self.model_rgb.forward_decode(y1_hat, key_cont, gdn2_out)
         x2_hat = x2_hat_rgb + x2_hat_ir
 
         return {
