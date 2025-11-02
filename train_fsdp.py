@@ -80,7 +80,7 @@ def main(rank, world_size, args, port):
     reduce_scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, "min", factor=0.5, patience=args.patience)
     if args.warmup_epochs > 0:
         warmup_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda epoch: min(1.0, (epoch + 1) / args.warmup_epochs), last_epoch=-1)
-    criterion = RateDistortionLoss_MM(lmbda=args.lmbda[0], lambda2=args.lmbda[1])
+    criterion = RateDistortionLoss_MM(lmbda=args.lmbda[0], lambda2=args.lmbda[1], lambda_ssim=args.lmbda[2])
     save_checkpoint_name = os.path.join(args.exp_name, f'lambda_{args.lmbda[0]}_{args.lmbda[1]}', args.save_checkpoint)
     checkpoint = args.load_checkpoint if args.load_checkpoint else save_checkpoint_name
 
