@@ -170,7 +170,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
         print(f'Test epoch {epoch}:'
               f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
               f'\tLoss: {Loss.avg:.3f} |'
-              f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
+              f'\tBpp loss: {BPP_Loss.avg:.5f} |'
               f'\tMSE loss: {MSE_Loss.avg:.5f} |'
               f'\tSEC loss: {SEC_Loss.avg:.5f} |'
               f'\tSEC_MSE loss: {SEC_MSE_Loss.avg:.5f} |'
@@ -287,7 +287,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
                 name = Path(d1['file'][0]).name
                 csv_writer.writerow([
                     name,
-                    out_criterion['bpp_loss'].item() / 2,
+                    out_criterion['bpp_loss'].item(),
                     metric1['psnr-rgb'],
                     metric2['psnr-rgb'],
                     psnr2_w,
@@ -299,7 +299,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
     print(f'Test epoch {epoch}:'
         f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
         f'\tLoss: {Loss.avg:.3f} |'
-        f'\tBpp loss: {BPP_Loss.avg / 2:.5f} |'
+        f'\tBpp loss: {BPP_Loss.avg:.5f} |'
         f'\tMSE loss: {MSE_Loss.avg:.5f} |'
         f'\tSEC loss: {SEC_Loss.avg:.5f} |'
         f'\tSEC_MSE loss: {SEC_MSE_Loss.avg:.5f} |'
@@ -318,7 +318,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
     if logdir:
         csv_writer.writerow([
             'average',
-            BPP_Loss.avg / 2,
+            BPP_Loss.avg,
             PSNR1.avg,
             PSNR2.avg,
             PSNR2_W.avg,
