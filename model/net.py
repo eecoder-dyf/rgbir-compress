@@ -397,6 +397,12 @@ class Net(CompressionModel):
             "x2_hat_ir": x2_hat_ir,
         }
 
+    def forward(self, x1, x2, mask, key_cont):
+        y1_hat, x2_hat_ir, gdn2_out, likelihoods = self.forward_encode(x1, x2, mask, key_cont)
+        decode_out = self.forward_decode(y1_hat, x2_hat_ir, key_cont, gdn2_out)
+        decode_out["likelihoods"] = likelihoods
+        return decode_out
+
 
 if __name__ == "__main__":
     model = CryptoNet(192, 320)

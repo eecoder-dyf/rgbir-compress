@@ -239,3 +239,18 @@ def masked_psnr(output, target, mask):
     else:
         mse = (mask * (output - target) ** 2).sum() / mask.sum()
         return 10 * math.log10(1/mse)
+
+def compute_param_and_flops(net, input_size=(1, 3, 512, 512)):
+    from torch.utils.flop_counter import FlopCounterMode
+    input1 = torch.randn(input_size)
+    input2 = torch.randn(input_size)
+    mask = torch.randint(0, 2, input_size, dtype=torch.float32)
+    key = torch.randint(0, 256, (input1.shape[0], 16), dtype=torch.long)
+    key = net.model_rgb.process_key(key)
+    net.eval()
+    params = sum(p.numel() for p in net.parameters() if p.requires_grad)
+    with FlopCounterMode(display=True) as flop_counter:
+        net(input1, input2, mask, key)
+    total_flops = flop_counter.get_total_flops()
+    print(f"Model Params: {params / 1e6:.2f} M")
+    print(f"Model FLOPs: {total_flops / 1e9:.4f} G")
