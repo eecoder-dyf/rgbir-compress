@@ -331,3 +331,71 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
         csv_file.close()
 
     return Loss.avg
+
+def key_bitflip_experiment(epoch, dataloader, model, criterion, logdir, num_bits=128, device=None):
+    """
+    随机选取一位进行 1-bit 翻转实验（每个 batch 选一位并对该位翻转），保存图片和 CSV。
+    用法示例：
+        key_bitflip_experiment(0, dataloader, model, criterion, Path('logs/bitflip'), num_bits=128, max_batches=20)
+    """
+    from pathlib import Path
+    import csv
+    model_eval = model.module if hasattr(model, 'module') else model
+    device = device or next(model.parameters()).device
+    model_eval.eval()
+    logdir = Path(logdir)
+    logdir.mkdir(parents=True, exist_ok=True)
+    csv_file = open(logdir / 'key_bitflip_result.csv', 'w', newline='')
+    csv_writer = csv.writer(csv_file)
+    csv_writer.writerow(['file_name', 'batch_idx', 'sample_idx', 'bit_idx', 'psnr_correct_vs_gt', 'psnr_flip_vs_gt', 'psnr_flip_vs_correct'])
+
+    with torch.no_grad():
+        loop = tqdm(enumerate(dataloader), total=len(dataloader), desc='key_bitflip')
+        for bidx, d in loop:
+            # expect each item to be a tuple/list (d1, d2, mask, fake_d2)
+            if not (isinstance(d, tuple) or isinstance(d, list)):
+                continue
+            d1, d2, mask, fake_d2 = d[0], d[1], d[2], d[3]
+            x1 = d1['data'].to(device)
+            x2 = d2['data'].to(device)
+            mask = mask['data'].to(device)
+            bs = x1.size(0)
+
+            # 随机生成密钥并随机选一位翻转
+            key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(device)
+            bit_idx = int(torch.randint(0, num_bits, (1,)).item())
+            byte_idx = bit_idx // 8
+            bit_off = bit_idx % 8
+            mask_val = 1 << bit_off
+            key_flip = key_correct.clone()
+            key_flip[:, byte_idx] = key_flip[:, byte_idx] ^ mask_val
+
+            key_correct_cont = model_eval.model_rgb.process_key(key_correct)
+            key_flip_cont = model_eval.model_rgb.process_key(key_flip)
+
+            h, w = x1.shape[2], x1.shape[3]
+            Pad = TestPadding(h=h, w=w, p=64)
+            x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
+
+            y1_hat, x2_hat_ir, gdn2_out, likelihoods = model_eval.forward_encode(x1_pad, x2_pad, mask_pad, key_correct_cont)
+            out_net = model_eval.forward_decode(y1_hat, x2_hat_ir, key_correct_cont, gdn2_out)
+            out_net_flip = model_eval.forward_decode(y1_hat, x2_hat_ir, key_flip_cont, gdn2_out)
+
+            out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
+            out_net_flip['x1_hat'], out_net_flip['x2_hat'] = Pad.repadding(out_net_flip['x1_hat']), Pad.repadding(out_net_flip['x2_hat'])
+
+            # 假设 batch_size == 1，不需要对每个样本循环
+            psnr_correct_vs_gt = masked_psnr(out_net['x2_hat'], x2, mask)
+            psnr_flip_vs_gt = masked_psnr(out_net_flip['x2_hat'], x2, mask)
+            psnr_flip_vs_correct = masked_psnr(out_net_flip['x2_hat'], out_net['x2_hat'], mask)
+
+            # 记录结果（sample_idx 固定为 0），并将图片保存到不包含 bit_idx 的目录
+            fname = Path(d1['file'][0]).name if ('file' in d1 and len(d1['file'])>0) else f'batch{bidx}_sample0'
+            csv_writer.writerow([fname, bidx, 0, bit_idx, psnr_correct_vs_gt, psnr_flip_vs_gt, psnr_flip_vs_correct])
+
+            save_picture(out_net['x2_hat'], fname, logdir, folder_name='correct')
+            save_picture(out_net_flip['x2_hat'], fname, logdir, folder_name='flip')
+            save_picture(x2, fname, logdir, folder_name='gt')
+
+    csv_file.close()
+    print(f'Key bitflip (one random bit) experiment finished. Results saved to {logdir}')

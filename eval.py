@@ -3,7 +3,7 @@ import sys
 import torch
 from torch.utils.data import DataLoader
 from utils.tools import *
-from utils.epoch import test_epoch_save
+from utils.epoch import test_epoch_save, key_bitflip_experiment
 from dataset.image_mm import ImageFolder_MM
 from model.net import Net
 import random
@@ -142,9 +142,9 @@ def regular_test(args):
         print("test by entropy estimation")
         val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, metric=args.metric)
     else:
-        net.update(force=True)
-        print("update entropy models ok, start to test real codec")
-        # inference_epoch(last_epoch, val_loader, net, args.metric)    
+        print("Test one bit flip")
+        logdir = Path(args.load_checkpoint).parent / args.logdir
+        key_bitflip_experiment(last_epoch, val_loader, net, criterion, logdir=logdir)
 
 def main(argv):
     args = parse_args(argv)
