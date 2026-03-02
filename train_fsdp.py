@@ -71,9 +71,9 @@ def main(rank, world_size, args, port):
 
     if args.pretrained:
         print("use pretrained model")
-        net = Net.from_pretrained(pretrained_quality=args.pretrained_quality).to(rank)
+        net = Net.from_pretrained(pretrained_quality=args.pretrained_quality, key_length=args.key_length).to(rank)
     else:
-        net = Net(N=args.N, M=args.M).to(rank)
+        net = Net(N=args.N, M=args.M, key_length=args.key_length).to(rank)
     
     optimizer, aux_optimizer = configure_optimizers(net, args)
 
@@ -124,14 +124,14 @@ def main(rank, world_size, args, port):
     init_start_event.record()
 
     best_loss = float("inf")
-    val_loss = test_fsdp_epoch(last_epoch, val_loader, net, criterion, rank)
+    val_loss = test_fsdp_epoch(last_epoch, val_loader, net, criterion, args.key_length, rank)
     best_loss = min(val_loss, best_loss)
 
     for epoch in range(last_epoch + 1, args.epochs + 1 + last_epoch):
         lr_scheduler = warmup_scheduler if (epoch-last_epoch+1) <= args.warmup_epochs else reduce_scheduler
         if rank == 0: print(f"Learning rate: {optimizer.param_groups[0]['lr']}")
-        train_loss = train_fsdp_epoch(epoch, train_loader, net, criterion, optimizer, aux_optimizer, rank, world_size, train_sampler)
-        val_loss = test_fsdp_epoch(epoch, val_loader, net, criterion, rank)
+        train_loss = train_fsdp_epoch(epoch, train_loader, net, criterion, optimizer, aux_optimizer, args.key_length, rank, world_size, train_sampler)
+        val_loss = test_fsdp_epoch(epoch, val_loader, net, criterion, args.key_length, rank)
         lr_scheduler.step(val_loss) if isinstance(lr_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau) else lr_scheduler.step()
         if args.save and rank == 0:
             writer.add_scalar('train_loss', train_loss, global_step=epoch, walltime=None)

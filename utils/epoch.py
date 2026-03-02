@@ -13,7 +13,7 @@ import pyiqa
 import torch.distributed as dist
 
 
-def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimizer, rank, world_size, sampler=None):
+def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimizer, kl, rank, world_size, sampler=None):
     model.train()
     Loss = AverageMeter()
     
@@ -32,8 +32,8 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         mask = mask['data'].to(rank)
         fake_x2 = fake_d2['data'].to(rank)
         bs = x1.size(0)
-        key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
-        key_wrong = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
+        key_correct = torch.randint(0, 256, (bs, kl // 16), dtype=torch.long).to(rank)
+        key_wrong = torch.randint(0, 256, (bs, kl // 16), dtype=torch.long).to(rank)
         key_correct_cont = model.module.model_rgb.process_key(key_correct)
         key_wrong_cont = model.module.model_rgb.process_key(key_wrong)
         optimizer.zero_grad()
@@ -83,7 +83,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
     return Loss.avg
     
 
-def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
+def test_fsdp_epoch(epoch, dataloader, model, criterion, kl, rank):
     model.eval()
     torch.manual_seed(3407)
     Loss = AverageMeter()
@@ -107,8 +107,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
             x2 = d2['data'].to(rank)
             mask = mask['data'].to(rank)
             bs = x1.size(0)
-            key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
-            key_wrong = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(rank)
+            key_correct = torch.randint(0, 256, (bs, kl // 16), dtype=torch.long).to(rank)
+            key_wrong = torch.randint(0, 256, (bs, kl // 16), dtype=torch.long).to(rank)
             key_correct_cont = model.module.model_rgb.process_key(key_correct)
             key_wrong_cont = model.module.model_rgb.process_key(key_wrong)
             
@@ -185,7 +185,7 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, rank):
     return Loss.avg
 
 
-def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms_ssim"):
+def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric="ms_ssim"):
     device = next(model.parameters()).device
     model.eval()
     torch.manual_seed(3407)
@@ -220,8 +220,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
             x2 = d2['data'].to(device)
             mask = mask['data'].to(device)
 
-            key_correct = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
-            key_wrong = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
+            key_correct = torch.randint(0, 256, (x1.size(0), kl // 16), dtype=torch.long).to(device)
+            key_wrong = torch.randint(0, 256, (x1.size(0), kl // 16), dtype=torch.long).to(device)
             key_correct_cont = model.model_rgb.process_key(key_correct)
             key_wrong_cont = model.model_rgb.process_key(key_wrong)
 
@@ -332,7 +332,7 @@ def test_epoch_save(epoch, dataloader, model, criterion, logdir=None, metric="ms
 
     return Loss.avg
 
-def key_bitflip_experiment(epoch, dataloader, model, criterion, logdir, num_bits=128, device=None):
+def key_bitflip_experiment(epoch, dataloader, model, criterion, kl, logdir, device=None):
     """
     随机选取一位进行 1-bit 翻转实验（每个 batch 选一位并对该位翻转），保存图片和 CSV。
     用法示例：
@@ -362,8 +362,8 @@ def key_bitflip_experiment(epoch, dataloader, model, criterion, logdir, num_bits
             bs = x1.size(0)
 
             # 随机生成密钥并随机选一位翻转
-            key_correct = torch.randint(0, 256, (bs, 16), dtype=torch.long).to(device)
-            bit_idx = int(torch.randint(0, num_bits, (1,)).item())
+            key_correct = torch.randint(0, 256, (bs, kl // 16), dtype=torch.long).to(device)
+            bit_idx = int(torch.randint(0, kl // 16, (1,)).item())
             byte_idx = bit_idx // 8
             bit_off = bit_idx % 8
             mask_val = 1 << bit_off

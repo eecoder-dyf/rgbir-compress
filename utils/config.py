@@ -167,6 +167,13 @@ def parse_args(argv):
         help='Patience for reduce learning rate(default: %(default)s)'
     )
 
+    parser.add_argument(
+        '--key-length',
+        type=int,
+        default=256,
+        help='Key length'
+    )
+
 
     args = parser.parse_args(argv)
     return args

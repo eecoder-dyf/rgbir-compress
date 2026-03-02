@@ -103,6 +103,13 @@ def parse_args(argv):
         help='using iqa metric'
     )
 
+    parser.add_argument(
+        '--key-length',
+        type=int,
+        default=256,
+        help='Key length'
+    )
+
 
     args = parser.parse_args(argv)
     return args
@@ -111,7 +118,7 @@ def regular_test(args):
     val_dataset = ImageFolder_MM(root=args.dataset, split=args.split, size=args.test_patch_size, channels=3, modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
     val_loader = DataLoader(val_dataset, batch_size=1, num_workers=1, shuffle=False, pin_memory=True)
 
-    net = Net(N=args.NM[0], M=args.NM[1])   
+    net = Net(N=args.NM[0], M=args.NM[1], key_length=args.key_length)   
     # compute_param_and_flops(net)
     if args.cuda and torch.cuda.is_available():
         device = 'cuda'
@@ -137,14 +144,14 @@ def regular_test(args):
     
     if args.visualize:
         logdir = Path(args.load_checkpoint).parent / args.logdir
-        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, logdir=logdir, metric=args.metric)
+        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir, metric=args.metric)
     elif args.entropy_estimation:
         print("test by entropy estimation")
-        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, metric=args.metric)
+        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, metric=args.metric)
     else:
         print("Test one bit flip")
         logdir = Path(args.load_checkpoint).parent / args.logdir
-        key_bitflip_experiment(last_epoch, val_loader, net, criterion, logdir=logdir)
+        key_bitflip_experiment(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir)
 
 def main(argv):
     args = parse_args(argv)

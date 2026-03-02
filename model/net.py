@@ -84,13 +84,14 @@ class FiLMSequential(nn.Module):
 
 # --- MODIFIED: CryptoNet 主模型 ---
 class CryptoNet(CompressionModel):
-    def __init__(self, N, M, **kwargs):
+    def __init__(self, N, M, key_length=256, **kwargs):
         super().__init__(**kwargs)
 
+        self.KL = key_length
         self.N = int(N)
         self.M = int(M)
 
-        condition_dim = 32
+        condition_dim = key_length // 8
 
         self.g_a_1 = nn.Sequential(
             conv(3, N),
@@ -167,12 +168,12 @@ class CryptoNet(CompressionModel):
 
     
     def process_key(self, key_int: torch.Tensor) -> torch.Tensor:
-        hashed_key_length = 32
+        hashed_key_length = self.KL // 8
         batch_size = key_int.shape[0]
         processed_keys = []
         for i in range(batch_size):
             key_bytes = key_int[i].cpu().numpy().astype('uint8').tobytes()
-            hasher = hashlib.blake2s(digest_size=hashed_key_length)
+            hasher = hashlib.blake2b(digest_size=hashed_key_length)
             hasher.update(key_bytes)
             hashed_bytes = hasher.digest()
             hashed_key_int = torch.tensor(list(hashed_bytes), dtype=torch.long, device=key_int.device)
@@ -239,7 +240,7 @@ class CryptoNet(CompressionModel):
         }
     
     @classmethod
-    def from_pretrained(cls, pretrained_quality=3, **kwargs):
+    def from_pretrained(cls, pretrained_quality=3, key_length=256, **kwargs):
         """
         从预训练的 ScaleHyperprior 模型创建并初始化 CryptoNet
         """
@@ -251,7 +252,7 @@ class CryptoNet(CompressionModel):
         M = pretrained.M
         
         # 创建 CryptoNet 实例
-        crypto_net = cls(N, M, **kwargs)
+        crypto_net = cls(N, M, key_length, **kwargs)
         
         # 用预训练权重初始化
         crypto_net.init_from_scalehyperprior(pretrained)
@@ -328,9 +329,9 @@ class CryptoNet(CompressionModel):
         print("CryptoNet initialized from ScaleHyperprior pretrained weights")
 
 class Net(CompressionModel):
-    def __init__(self, N=192, M=320, **kwargs):
+    def __init__(self, N=192, M=320, key_length=256, **kwargs):
         super().__init__(**kwargs)
-        self.model_rgb = CryptoNet(N, M)
+        self.model_rgb = CryptoNet(N, M, key_length)
         self.model_ir = ScaleHyperprior(N, M)
 
     def _get_hs_second_gdn_module(self):
@@ -364,8 +365,8 @@ class Net(CompressionModel):
         return out_ir, saved.get("gdn2_out", None)
 
     @classmethod
-    def from_pretrained(cls, pretrained_quality=3, **kwargs):
-        model_rgb = CryptoNet.from_pretrained(pretrained_quality, **kwargs)
+    def from_pretrained(cls, pretrained_quality=3, key_length=256, **kwargs):
+        model_rgb = CryptoNet.from_pretrained(pretrained_quality, key_length, **kwargs)
         model_ir = bmshj2018_hyperprior(quality=pretrained_quality, pretrained=True)
         net = cls(model_rgb.N, model_rgb.M, **kwargs)
         print("model with N, M:", model_rgb.N, model_rgb.M)
