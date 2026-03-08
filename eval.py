@@ -3,7 +3,7 @@ import sys
 import torch
 from torch.utils.data import DataLoader
 from utils.tools import *
-from utils.epoch import test_epoch_save, key_bitflip_experiment
+from utils.epoch import test_epoch_save, key_bitflip_experiment, inference_epoch
 from dataset.image_mm import ImageFolder_MM
 from model.net import Net
 import random
@@ -110,6 +110,13 @@ def parse_args(argv):
         help='Key length'
     )
 
+    parser.add_argument(
+        '--onebit',
+        action="store_true",
+        help='whether to test one bit flip robustness'
+    )
+
+
 
     args = parser.parse_args(argv)
     return args
@@ -142,16 +149,21 @@ def regular_test(args):
         print("test the init net")
         last_epoch = -1
     
-    if args.visualize:
-        logdir = Path(args.load_checkpoint).parent / args.logdir
-        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir, metric=args.metric)
-    elif args.entropy_estimation:
+    if args.entropy_estimation:
         print("test by entropy estimation")
-        val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, metric=args.metric)
-    else:
-        print("Test one bit flip")
         logdir = Path(args.load_checkpoint).parent / args.logdir
-        key_bitflip_experiment(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir)
+        if args.visualize:
+            val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir, metric=args.metric)
+        else:
+            if args.onebit:
+                print("Test one bit flip")
+                key_bitflip_experiment(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir)
+            else:
+                val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, metric=args.metric)
+    else:
+        print("Inference test")
+        net.update(force=True)
+        inference_epoch(last_epoch, val_loader, net, criterion, metric=args.metric)
 
 def main(argv):
     args = parse_args(argv)

@@ -399,3 +399,107 @@ def key_bitflip_experiment(epoch, dataloader, model, criterion, kl, logdir, devi
 
     csv_file.close()
     print(f'Key bitflip (one random bit) experiment finished. Results saved to {logdir}')
+
+
+def inference_epoch(epoch, dataloader, model, criterion, metric="ms_ssim"):
+    device = next(model.parameters()).device
+    model.eval()
+    torch.manual_seed(3407)
+    BPP_Loss = AverageMeter()
+    PSNR1 = AverageMeter()
+    PSNR2 = AverageMeter()
+    PSNR2_T = AverageMeter()
+    PSNR2_W = AverageMeter()
+    IQA1 = AverageMeter()
+    IQA2 = AverageMeter()
+    ENC_TIME = AverageMeter()
+    DEC_TIME = AverageMeter()
+    iqa = pyiqa.create_metric(metric, device=device)
+    iqa_name = iqa.metric_name
+    loop = tqdm(enumerate(dataloader), total=len(dataloader), ncols=100)
+
+    bpp_dict = {y: AverageMeter() for y in ['y1', 'y2', 'z1', 'z2']}
+
+
+    with torch.no_grad():
+        for i, d in loop:
+            d1, d2, mask, fake_d2 = d[0], d[1], d[2], d[3]
+            fake_x2 = fake_d2['data'].to(device)
+            x1 = d1['data'].to(device)
+            x2 = d2['data'].to(device)
+            mask = mask['data'].to(device)
+
+            key_correct = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
+            key_wrong = torch.randint(0, 256, (x1.size(0), 16), dtype=torch.long).to(device)
+            key_correct_cont = model.model_rgb.process_key(key_correct)
+            key_wrong_cont = model.model_rgb.process_key(key_wrong)
+
+            h, w = x1.shape[2], x1.shape[3]
+            Pad = TestPadding(h=h, w=w, p=64)
+            x1_pad, x2_pad, mask_pad = Pad.padding(x1), Pad.padding(x2), Pad.padding(mask)
+
+            starter_enc, ender_enc = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            starter_enc.record()
+            stream1, stream2 = model.compress(x1_pad, x2_pad, mask_pad, key_correct_cont)
+            ender_enc.record()
+            torch.cuda.synchronize()
+            enc_time = starter_enc.elapsed_time(ender_enc)
+            ENC_TIME.update(enc_time)
+
+            starter_dec, ender_dec = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            starter_dec.record()
+            out_net = model.decompress(stream1, stream2, key_correct_cont)
+            ender_dec.record()
+            torch.cuda.synchronize()
+            dec_time = starter_dec.elapsed_time(ender_dec)
+            DEC_TIME.update(dec_time)
+
+            out_net_wrong = model.decompress(stream1, stream2, key_wrong_cont)
+
+            out_net['x1_hat'], out_net['x2_hat'] = Pad.repadding(out_net['x1_hat']), Pad.repadding(out_net['x2_hat'])
+            out_net_wrong['x1_hat'], out_net_wrong['x2_hat'] = Pad.repadding(out_net_wrong['x1_hat']), Pad.repadding(out_net_wrong['x2_hat'])
+
+            num_pixels = x1.size(0) * x1.size(2) * x1.size(3)
+            bpp_y1 = len(stream1['strings'][0][0]) * 8 / num_pixels
+            bpp_z1 = len(stream1['strings'][1][0]) * 8 / num_pixels
+            bpp_y2 = len(stream2['strings'][0][0]) * 8 / num_pixels
+            bpp_z2 = len(stream2['strings'][1][0]) * 8 / num_pixels
+            bpp_dict['y1'].update(bpp_y1)
+            bpp_dict['y2'].update(bpp_y2)
+            bpp_dict['z1'].update(bpp_z1)
+            bpp_dict['z2'].update(bpp_z2) 
+            BPP_Loss.update(bpp_y1 + bpp_y2 + bpp_z1 + bpp_z2)
+
+
+            metric1 = compute_metrics(x1, out_net['x1_hat'])
+            metric2 = compute_metrics(x2, out_net['x2_hat'])
+            psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
+            psnr2_w = masked_psnr(out_net_wrong['x2_hat'], fake_x2, mask)
+            PSNR1.update(metric1['psnr-rgb'])
+            PSNR2.update(metric2['psnr-rgb'])
+            PSNR2_T.update(psnr2_t)
+            PSNR2_W.update(psnr2_w)
+
+            iqa1 = compute_iqa(metric=iqa, org=x1, rec=out_net['x1_hat'])
+            iqa2 = compute_iqa(metric=iqa, org=x2, rec=out_net['x2_hat'])
+            IQA1.update(iqa1)
+            IQA2.update(iqa2)
+
+            loop.set_description(f"Epoch {epoch}")
+
+
+    print(f'Test epoch {epoch}:'
+        f'Time: {time.strftime("%Y-%m-%d %H:%M:%S")} |'
+        f'\tBpp loss: {BPP_Loss.avg:.5f} |'
+        f'\tPSNR1 (dB): {PSNR1.avg:.4f} |'
+        f'\tPSNR2 (dB): {PSNR2.avg:.4f} |'
+        f'\tPSNR2_W (dB): {PSNR2_W.avg:.4f} |'
+        f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |'
+        f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
+        f'\t{iqa_name}1: {IQA1.avg:.4f} |'
+        f'\t{iqa_name}2: {IQA2.avg:.4f}'
+        f'\nEnc time (ms): {ENC_TIME.avg:.2f} \t | Dec time (ms): {DEC_TIME.avg:.2f}')
+
+    for k in bpp_dict.keys():
+        print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end='\t')
+    print('\n')

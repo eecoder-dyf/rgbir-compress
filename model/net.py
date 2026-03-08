@@ -238,6 +238,44 @@ class CryptoNet(CompressionModel):
             "x2_hat": x2_hat,
             "likelihoods": {"y": y_likelihoods, "z": z_likelihoods},
         }
+
+    def compress(self, x1, x2, key_cont):
+        f1 = self.g_a_1(x1)
+        f2 = self.g_a_2(x2, key_cont)
+        
+        f = torch.cat([f1, f2], dim=1)
+        f = self.fuse_conv(f)
+
+        y = self.g_a(f)
+        z = self.h_a(torch.abs(y))
+
+        z_strings = self.entropy_bottleneck.compress(z)
+        z_hat = self.entropy_bottleneck.decompress(z_strings, z.size()[-2:])
+
+        scales_hat = self.h_s(z_hat)
+        indexes = self.gaussian_conditional.build_indexes(scales_hat)
+        y_strings = self.gaussian_conditional.compress(y, indexes)
+        return {"strings": [y_strings, z_strings], "shape": z.size()[-2:]}
+    
+    def decompress(self, strings, shape, key_cont, y3_gdn2_out):
+        assert isinstance(strings, list) and len(strings) == 2
+        z_hat = self.entropy_bottleneck.decompress(strings[1], shape)
+        scales_hat = self.h_s(z_hat)
+        indexes = self.gaussian_conditional.build_indexes(scales_hat)
+        y_hat = self.gaussian_conditional.decompress(strings[0], indexes, z_hat.dtype)
+        defused = self.g_s(y_hat)
+        defused1, defused2 = self.defuse_conv(defused).chunk(2, 1)
+
+        defused2 = self.embed_x3_conv(torch.cat([defused2, y3_gdn2_out], dim=1))
+
+        x1_hat = self.g_s_1(defused1)
+        x2_hat = self.g_s_2(defused2, key_cont)
+
+        return {
+            "x1_hat": x1_hat,
+            "x2_hat": x2_hat,
+        }
+
     
     @classmethod
     def from_pretrained(cls, pretrained_quality=3, key_length=256, **kwargs):
@@ -364,6 +402,26 @@ class Net(CompressionModel):
 
         return out_ir, saved.get("gdn2_out", None)
 
+    def _decompress_ir_with_gdn2(self, strings, shape):
+        """
+        在 decompress 过程中临时注册 hook，捕获 self.model_ir 在运行
+        `g_s(y_hat)` 时第二个 GDN 的输出。
+        返回: (out_ir, hs_gdn2_out_tensor)
+        """
+        saved = {}
+
+        def hook_fn(module, inp, out):
+            saved["gdn2_out"] = out
+
+        gdn2 = self._get_hs_second_gdn_module()
+        handle = gdn2.register_forward_hook(hook_fn)
+        try:
+            out_ir = self.model_ir.decompress(strings, shape)
+        finally:
+            handle.remove()
+
+        return out_ir, saved.get("gdn2_out", None)
+
     @classmethod
     def from_pretrained(cls, pretrained_quality=3, key_length=256, **kwargs):
         model_rgb = CryptoNet.from_pretrained(pretrained_quality, key_length, **kwargs)
@@ -403,6 +461,28 @@ class Net(CompressionModel):
         decode_out = self.forward_decode(y1_hat, x2_hat_ir, key_cont, gdn2_out)
         decode_out["likelihoods"] = likelihoods
         return decode_out
+
+    def compress(self, x1, x2, mask, key_cont):
+        x2_masked = x2 * mask
+        x2_unmasked = x2 * (1 - mask)
+
+        stream1 = self.model_rgb.compress(x1, x2_masked, key_cont)
+        stream2 = self.model_ir.compress(x2_unmasked)
+
+        return stream1, stream2
+    
+    def decompress(self, stream1, stream2, key_cont):
+        out_ir, gdn2_out = self._decompress_ir_with_gdn2(stream2["strings"], stream2["shape"])
+        x2_hat_ir = out_ir["x_hat"]
+
+        our_rgb = self.model_rgb.decompress(stream1["strings"], stream1["shape"], key_cont=key_cont, y3_gdn2_out=gdn2_out)
+        x2_hat = our_rgb["x2_hat"] + x2_hat_ir
+        x1_hat = our_rgb["x1_hat"]
+
+        return {
+            "x1_hat": x1_hat,
+            "x2_hat": x2_hat,
+        }
 
 
 if __name__ == "__main__":

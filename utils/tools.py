@@ -240,7 +240,7 @@ def masked_psnr(output, target, mask):
         mse = (mask * (output - target) ** 2).sum() / mask.sum()
         return 10 * math.log10(1/mse)
 
-def compute_param_and_flops(net, input_size=(1, 3, 512, 512)):
+def compute_param_and_flops(net, input_size=(1, 3, 512, 640)):
     from torch.utils.flop_counter import FlopCounterMode
     input1 = torch.randn(input_size)
     input2 = torch.randn(input_size)
