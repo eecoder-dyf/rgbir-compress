@@ -456,10 +456,15 @@ class Net(CompressionModel):
             "x2_hat_ir": x2_hat_ir,
         }
 
-    def forward(self, x1, x2, mask, key_cont):
+    def forward(self, x1=None, x2=None, mask=None, key_cont=None, *, wrong_key=None, aux_only=False):
+        # Keep the auxiliary backward pass inside DDP after the main optimizer step.
+        if aux_only:
+            return self.aux_loss()
         y1_hat, x2_hat_ir, gdn2_out, likelihoods = self.forward_encode(x1, x2, mask, key_cont)
         decode_out = self.forward_decode(y1_hat, x2_hat_ir, key_cont, gdn2_out)
         decode_out["likelihoods"] = likelihoods
+        if wrong_key is not None:
+            return decode_out, self.forward_decode(y1_hat, x2_hat_ir, wrong_key, gdn2_out)
         return decode_out
 
     def compress(self, x1, x2, mask, key_cont):

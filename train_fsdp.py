@@ -28,8 +28,9 @@ from torch.distributed.fsdp.wrap import (
 import torch.distributed as dist
 
 def setup(rank, world_size, port=12365):
-    os.environ['MASTER_ADDR'] = 'localhost'
-    os.environ['MASTER_PORT'] = str(port)
+    if port is not None:  # torchrun supplies its own rendezvous address
+        os.environ['MASTER_ADDR'] = 'localhost'
+        os.environ['MASTER_PORT'] = str(port)
 
     # initialize the process group
     torch.cuda.set_device(rank)
@@ -54,9 +55,9 @@ def main(rank, world_size, args, port):
                 os.system(f"cp -r ./model {args.exp_name}")
 
     train_dataset = ImageFolder_MM(root=args.dataset, split='train', size=args.patch_size, channels=3,
-                                   modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
+                                   modal_list=['visible', 'infrared', 'mask', 'infrared_fake'])
     val_dataset = ImageFolder_MM(root=args.dataset, split='val', size=args.test_patch_size, channels=3,
-                                 modal_list=['visible', 'infrared', 'mask', 'infrared_fake'], resize=True)
+                                 modal_list=['visible', 'infrared', 'mask', 'infrared_fake'])
     train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
     val_sampler = DistributedSampler(val_dataset, num_replicas=world_size, rank=rank, shuffle=False)
 
@@ -73,7 +74,7 @@ def main(rank, world_size, args, port):
         print("use pretrained model")
         net = Net.from_pretrained(pretrained_quality=args.pretrained_quality, key_length=args.key_length).to(rank)
     else:
-        net = Net(N=args.N, M=args.M, key_length=args.key_length).to(rank)
+        net = Net(*args.NM, key_length=args.key_length).to(rank)
     
     optimizer, aux_optimizer = configure_optimizers(net, args)
 
@@ -85,10 +86,10 @@ def main(rank, world_size, args, port):
     checkpoint = args.load_checkpoint if args.load_checkpoint else save_checkpoint_name
 
     last_epoch = -1
-    if rank == 0:
+    if rank == 0 or not args.no_optim:  # DDP does not broadcast optimizer state
         if os.path.exists(checkpoint):
             print("Loading", checkpoint)
-            checkpoint = torch.load(checkpoint)
+            checkpoint = torch.load(checkpoint, map_location="cpu")
             checkpoint["state_dict"] = remove_module_dict(checkpoint["state_dict"])
             try:
                 net.load_state_dict(checkpoint["state_dict"])
@@ -118,7 +119,7 @@ def main(rank, world_size, args, port):
     # net = FSDP(net, auto_wrap_policy=my_auto_wrap_policy)
     net = DDP(net, find_unused_parameters=True)
 
-    if args.save:
+    if args.save and rank == 0:
         writer = SummaryWriter(log_dir=save_checkpoint_name.replace('_best_loss.pth.tar', '.log'))
 
     init_start_event.record()

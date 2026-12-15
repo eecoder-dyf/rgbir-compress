@@ -10,7 +10,7 @@ import random
 
 class ImageFolder_MM(Dataset):
     def __init__(self, root=Path.home() / "database/LLVIP", split='train', size=None, channels=3,
-                 modal_list=None, resize=False) -> None:
+                 modal_list=None) -> None:
         super().__init__()
         self.split = split
         self.size = size
@@ -29,27 +29,25 @@ class ImageFolder_MM(Dataset):
                 if x.is_file() and x.suffix.lower() in image_exts
             ])
 
-        self.resize = resize
-
     def __len__(self):
         # 取所有模态中最小的样本数，保证每个模态都有对应的图像
         return min(len(self.file_dict[m]) for m in self.modal_list)
 
-    def train_transforms(self, input_list):
-        # input_list: list of tensors, 每个模态一个
-        H, W = self.size[0], self.size[1]
-        # 取第一个模态的shape为基准
-        base = input_list[0]
-        if base.shape[1] >= H and base.shape[2] >= W:
-            x = random.randint(0, base.shape[1] - H)
-            y = random.randint(0, base.shape[2] - W)
-            output_list = [img[:, x:x + H, y:y + W] for img in input_list]
-        else:
-            output_list = [F.pad(img, (0, W - img.shape[2], 0, H - img.shape[1]), mode='constant') for img in input_list]
-        flip = (random.random() > 0.5)
-        if flip:
-            output_list = [transforms.functional.hflip(img) for img in output_list]
-        return output_list
+    def train_transforms(self, images):
+        height, width = images[0].shape[-2:]
+        if any(img.shape[-2:] != (height, width) for img in images):
+            raise ValueError("All modalities must have matching image dimensions")
+        h, w = self.size
+        # 高、宽分别补足到裁剪尺寸，所有模态共用相同的补零区域和裁剪坐标。
+        pad_bottom = max(0, h - height)
+        pad_right = max(0, w - width)
+        if pad_bottom or pad_right:
+            pad = (0, pad_right, 0, pad_bottom)
+            images = [F.pad(img, pad, mode="constant", value=0) for img in images]
+
+        top = random.randint(0, height + pad_bottom - h)
+        left = random.randint(0, width + pad_right - w)
+        return [img[:, top:top + h, left:left + w] for img in images]
 
     def __getitem__(self, index):
         input_list = []
@@ -66,20 +64,10 @@ class ImageFolder_MM(Dataset):
             out_dict['data'] = img
             input_list.append(out_dict)
 
-        # 数据增强/裁剪
-        if self.size is not None and self.resize==False:
-            if self.split == 'train':
-                # 取出所有模态的data，做同步增强
-                datas = [d['data'] for d in input_list]
-                datas = self.train_transforms(datas)
-                for i, d in enumerate(input_list):
-                    d['data'] = datas[i]
-            elif self.split == 'val':
-                for d in input_list:
-                    d['data'] = transforms.CenterCrop(self.size)(d['data'])
-        elif self.size is not None and self.resize==True:
-            for d in input_list:
-                d['data'] = transforms.Resize(self.size, interpolation=transforms.InterpolationMode.NEAREST)(d['data'])
+        if self.split == 'train' and self.size is not None:
+            crops = self.train_transforms([item['data'] for item in input_list])
+            for item, crop in zip(input_list, crops):
+                item['data'] = crop
         return input_list
 
 

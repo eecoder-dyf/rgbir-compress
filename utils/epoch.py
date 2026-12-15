@@ -39,11 +39,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         optimizer.zero_grad()
         aux_optimizer.zero_grad()
 
-        y1_hat, x2_hat_ir, gdn2_out, likelihoods = model.module.forward_encode(x1, x2, mask, key_correct_cont)
-        out_net = model.module.forward_decode(y1_hat, x2_hat_ir, key_correct_cont, gdn2_out)
-        out_net_wrong = model.module.forward_decode(y1_hat, x2_hat_ir, key_wrong_cont, gdn2_out)
-
-        out_net['likelihoods'] = likelihoods
+        out_net, out_net_wrong = model(x1, x2, mask, key_correct_cont, wrong_key=key_wrong_cont)
         rd_loss = criterion(out_net, x1, x2)
         secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask, fake_output=fake_x2)
         
@@ -56,7 +52,7 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
 
         out_criterion['loss'].backward()
         optimizer.step()
-        aux_loss = model.module.aux_loss()
+        aux_loss = model(aux_only=True)
         aux_loss.backward()
         aux_optimizer.step()
 

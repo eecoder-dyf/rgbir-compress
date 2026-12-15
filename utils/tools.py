@@ -62,7 +62,6 @@ class RateDistortionLoss_MM(nn.Module):
         self.lmbda = lmbda
         self.lambda2 = lambda2
         self.lambda_ssim = lambda_ssim
-        self.margin = 1.0
 
     def forward(self, output, target1, target2):
         N, _, H, W = target1.shape
@@ -103,7 +102,7 @@ class RateDistortionLoss_MM(nn.Module):
         target_out = (target * (1 - mask))
         if valid_pixel == 0:
             mse_loss_wrong_out = self.distro(output_wrong_out, target_out)
-            s_loss["secret_loss"] = self.margin * self.lmbda * self.lambda2 * 255 ** 2
+            s_loss["secret_loss"] = target.new_zeros(())
             s_loss["mse_loss"] = mse_loss_wrong_out * self.lmbda * 255 ** 2
         else:
             mse_loss_correct = self.distro(output_correct_mask, target_mask) * num_pixels / valid_pixel
