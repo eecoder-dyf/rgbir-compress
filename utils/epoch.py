@@ -13,8 +13,15 @@ import pyiqa
 import torch.distributed as dist
 
 
-def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimizer, kl, rank, world_size, sampler=None):
-    model.train()
+def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimizer, kl, rank, world_size,
+                     sampler=None, train_modules=None):
+    if train_modules is None:
+        model.train()
+    else:
+        # Keep frozen entropy models in inference mode to use quantization, not training noise.
+        model.eval()
+        for module in train_modules:
+            module.train()
     Loss = AverageMeter()
     
     AUX_Loss = AverageMeter()
@@ -37,7 +44,8 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
         key_correct_cont = model.module.model_rgb.process_key(key_correct)
         key_wrong_cont = model.module.model_rgb.process_key(key_wrong)
         optimizer.zero_grad()
-        aux_optimizer.zero_grad()
+        if aux_optimizer is not None:
+            aux_optimizer.zero_grad()
 
         out_net, out_net_wrong = model(x1, x2, mask, key_correct_cont, wrong_key=key_wrong_cont)
         rd_loss = criterion(out_net, x1, x2)
@@ -52,12 +60,13 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
 
         out_criterion['loss'].backward()
         optimizer.step()
-        aux_loss = model(aux_only=True)
-        aux_loss.backward()
-        aux_optimizer.step()
+        if aux_optimizer is not None:
+            aux_loss = model(aux_only=True)
+            aux_loss.backward()
+            aux_optimizer.step()
+            AUX_Loss.update(aux_loss.item())
 
         Loss.update(out_criterion['loss'].item())
-        AUX_Loss.update(aux_loss.item())
         MSE_Loss.update(out_criterion['mse_loss'].item())
         BPP_Loss.update(out_criterion['bpp_loss'].item())
         SEC_Loss.update(out_criterion['secret_loss'].item())
@@ -70,8 +79,9 @@ def train_fsdp_epoch(epoch, dataloader, model, criterion, optimizer, aux_optimiz
                 'mse': f'{MSE_Loss.avg:.4e}',
                 'sec': f'{SEC_Loss.avg:.4f}',
                 'sec_mse': f'{SEC_MSE_Loss.avg:.4f}',
-                'aux': f'{AUX_Loss.avg:.0f}',
             }
+            if aux_optimizer is not None:
+                disp_dict['aux'] = f'{AUX_Loss.avg:.0f}'
             loop.set_description(f"Epoch {epoch}")
             loop.set_postfix(disp_dict)
 

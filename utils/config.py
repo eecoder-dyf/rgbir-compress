@@ -153,6 +153,12 @@ def parse_args(argv):
     )
 
     parser.add_argument(
+        "--ir-decoder-only",
+        action="store_true",
+        help="Fine-tune only model_rgb.g_s_2 and model_rgb.embed_x3_conv from a checkpoint",
+    )
+
+    parser.add_argument(
         '--NM',
         type=int,
         nargs=2,

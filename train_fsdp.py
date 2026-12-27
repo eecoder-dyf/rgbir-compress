@@ -40,6 +40,14 @@ def cleanup():
     dist.destroy_process_group()
 
 def main(rank, world_size, args, port):
+    run_name = f'lambda_{args.lmbda[0]}_{args.lmbda[1]}'
+    if args.ir_decoder_only:
+        run_name += f'_ir_ssim_{args.lmbda[2]}'
+    save_checkpoint_name = os.path.join(args.exp_name, run_name, args.save_checkpoint)
+    checkpoint = args.load_checkpoint or save_checkpoint_name
+    if args.ir_decoder_only and not os.path.isfile(checkpoint):
+        raise FileNotFoundError(f"IR decoder fine-tuning requires a checkpoint: {checkpoint}")
+
     setup(rank, world_size, port)
     if args.seed is not None:
         torch.manual_seed(args.seed)
@@ -76,48 +84,61 @@ def main(rank, world_size, args, port):
     else:
         net = Net(*args.NM, key_length=args.key_length).to(rank)
     
-    optimizer, aux_optimizer = configure_optimizers(net, args)
+    train_modules = None
+    if args.ir_decoder_only:
+        train_modules = (net.model_rgb.g_s_2, net.model_rgb.embed_x3_conv)
+        net.requires_grad_(False)
+        for module in train_modules:
+            module.requires_grad_(True)
+        params = [p for p in net.parameters() if p.requires_grad]
+        optimizer = torch.optim.Adam(params, lr=args.learning_rate)
+        aux_optimizer = None
+        if rank == 0:
+            print(f"Training only model_rgb.g_s_2 and model_rgb.embed_x3_conv "
+                  f"({sum(p.numel() for p in params):,} parameters)")
+    else:
+        optimizer, aux_optimizer = configure_optimizers(net, args)
 
     reduce_scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, "min", factor=0.5, patience=args.patience)
     if args.warmup_epochs > 0:
         warmup_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda epoch: min(1.0, (epoch + 1) / args.warmup_epochs), last_epoch=-1)
     criterion = RateDistortionLoss_MM(lmbda=args.lmbda[0], lambda2=args.lmbda[1], lambda_ssim=args.lmbda[2])
-    save_checkpoint_name = os.path.join(args.exp_name, f'lambda_{args.lmbda[0]}_{args.lmbda[1]}', args.save_checkpoint)
-    checkpoint = args.load_checkpoint if args.load_checkpoint else save_checkpoint_name
 
+    # CompressAI resizes entropy buffers on load. All ranks need matching shapes before DDP.
     last_epoch = -1
-    if rank == 0 or not args.no_optim:  # DDP does not broadcast optimizer state
-        if os.path.exists(checkpoint):
+    if os.path.isfile(checkpoint):
+        if rank == 0:
             print("Loading", checkpoint)
-            checkpoint = torch.load(checkpoint, map_location="cpu")
-            checkpoint["state_dict"] = remove_module_dict(checkpoint["state_dict"])
-            try:
-                net.load_state_dict(checkpoint["state_dict"])
-                if not args.no_optim:
-                    optimizer.load_state_dict(checkpoint["optimizer"])
-                    optimizer.param_groups[0]['lr'] = args.learning_rate
-                    aux_optimizer.load_state_dict(checkpoint["aux_optimizer"])
-                    aux_optimizer.param_groups[0]['lr'] = args.aux_learning_rate
-                    print("load optimizer ok")
-                    # lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
-                print("load full checkpoint ok")
-                last_epoch = checkpoint["epoch"]
-            except RuntimeError as e:
-                # print(f'[Warning] Ignoring {e}')
-                print("load full checkpoint failed, try to load partially")
-                net, pretrained_dict = load_checkpoint_partially(net, checkpoint["state_dict"])
-                pretrained_dict_keys = list(pretrained_dict.keys())
-                print("load checkpoint partially ok, load keys:", pretrained_dict_keys)
+        state = torch.load(checkpoint, map_location="cpu")
+        weights = remove_module_dict(state["state_dict"])
+        try:
+            net.load_state_dict(weights)
+        except RuntimeError:
+            if args.ir_decoder_only:
+                # Never freeze a partially initialized encoder.
+                raise
+            print("load full checkpoint failed, try to load partially")
+            net, pretrained_dict = load_checkpoint_partially(net, weights)
+            print("load {} pretrained parameters".format(len(pretrained_dict)))
         else:
-            print("train from none")
+            last_epoch = state["epoch"]
+            if not args.no_optim:
+                if state.get("ir_decoder_only", False) != args.ir_decoder_only:
+                    print("Trainable modules changed, starting with fresh optimizer state")
+                else:
+                    optimizer.load_state_dict(state["optimizer"])
+                    optimizer.param_groups[0]["lr"] = args.learning_rate
+                    if aux_optimizer is not None:
+                        aux_optimizer.load_state_dict(state["aux_optimizer"])
+                        aux_optimizer.param_groups[0]["lr"] = args.aux_learning_rate
+                    print("load optimizer ok")
+            if rank == 0:
+                print("load full checkpoint ok")
+        del state, weights
+    elif rank == 0:
+        print("train from none")
 
-    last_epoch = torch.tensor(last_epoch, dtype=torch.int32, device=rank)
-    dist.all_reduce(last_epoch, op=dist.ReduceOp.MAX)
-    last_epoch = last_epoch.item()
-    
-
-    # net = FSDP(net, auto_wrap_policy=my_auto_wrap_policy)
-    net = DDP(net, find_unused_parameters=True)
+    net = DDP(net, find_unused_parameters=not args.ir_decoder_only)
 
     if args.save and rank == 0:
         writer = SummaryWriter(log_dir=save_checkpoint_name.replace('_best_loss.pth.tar', '.log'))
@@ -131,7 +152,8 @@ def main(rank, world_size, args, port):
     for epoch in range(last_epoch + 1, args.epochs + 1 + last_epoch):
         lr_scheduler = warmup_scheduler if (epoch-last_epoch+1) <= args.warmup_epochs else reduce_scheduler
         if rank == 0: print(f"Learning rate: {optimizer.param_groups[0]['lr']}")
-        train_loss = train_fsdp_epoch(epoch, train_loader, net, criterion, optimizer, aux_optimizer, args.key_length, rank, world_size, train_sampler)
+        train_loss = train_fsdp_epoch(epoch, train_loader, net, criterion, optimizer, aux_optimizer,
+                                      args.key_length, rank, world_size, train_sampler, train_modules)
         val_loss = test_fsdp_epoch(epoch, val_loader, net, criterion, args.key_length, rank)
         lr_scheduler.step(val_loss) if isinstance(lr_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau) else lr_scheduler.step()
         if args.save and rank == 0:
@@ -150,7 +172,8 @@ def main(rank, world_size, args, port):
                         'state_dict': net.module.state_dict(),
                         'loss': val_loss,
                         'optimizer': optimizer.state_dict(),
-                        "aux_optimizer": aux_optimizer.state_dict(),
+                        "aux_optimizer": aux_optimizer.state_dict() if aux_optimizer is not None else None,
+                        "ir_decoder_only": args.ir_decoder_only,
                         # "lr_scheduler": lr_scheduler.state_dict(),
                     }, is_best, filename=save_checkpoint_name)  # 改成了True,每个都保存，注意改回来
         if rank == 0: print('\n')
