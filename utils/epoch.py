@@ -191,7 +191,8 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, kl, rank):
     return Loss.avg
 
 
-def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric="ms_ssim"):
+def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric="ms_ssim",
+                    *, save_fn=save_picture, main_only=False):
     device = next(model.parameters()).device
     model.eval()
     torch.manual_seed(3407)
@@ -244,13 +245,13 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
 
             # 保存图片
             if logdir:
-                save_picture(out_net['x1_hat'], d1['file'][0], logdir, folder_name=d1['modal'][0])
-                save_picture(out_net['x2_hat'], d2['file'][0], logdir, folder_name=d2['modal'][0])
-                save_picture(out_net_wrong['x2_hat'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong")
-                save_picture(out_net['x2_hat_rgb'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_rgb")
-                save_picture(out_net['x2_hat_ir'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_ir")
-                save_picture(out_net_wrong['x2_hat_ir'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong_ir")
-                save_picture(out_net_wrong['x2_hat_rgb'], d2['file'][0], logdir, folder_name=f"{d2['modal'][0]}_wrong_rgb")
+                save_fn(out_net['x1_hat'], d1['file'][0], logdir, folder_name=d1['modal'][0])
+                for output, suffix in ((out_net, ''), (out_net_wrong, '_wrong')):
+                    folder = d2['modal'][0] + suffix
+                    save_fn(output['x2_hat'], d2['file'][0], logdir, folder_name=folder)
+                    if not main_only:
+                        save_fn(output['x2_hat_rgb'], d2['file'][0], logdir, folder_name=folder + '_rgb')
+                        save_fn(output['x2_hat_ir'], d2['file'][0], logdir, folder_name=folder + '_ir')
 
             out_net['likelihoods'] = likelihoods
             secret_loss = criterion.secret_loss(out_net["x2_hat"], out_net_wrong["x2_hat"], x2, mask, fake_output=fake_x2)
@@ -338,7 +339,8 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
 
     return Loss.avg
 
-def key_bitflip_experiment(epoch, dataloader, model, criterion, kl, logdir, device=None):
+def key_bitflip_experiment(epoch, dataloader, model, criterion, kl, logdir, device=None,
+                           *, save_fn=save_picture):
     """
     随机选取一位进行 1-bit 翻转实验（每个 batch 选一位并对该位翻转），保存图片和 CSV。
     用法示例：
@@ -399,9 +401,9 @@ def key_bitflip_experiment(epoch, dataloader, model, criterion, kl, logdir, devi
             fname = Path(d1['file'][0]).name if ('file' in d1 and len(d1['file'])>0) else f'batch{bidx}_sample0'
             csv_writer.writerow([fname, bidx, 0, bit_idx, psnr_correct_vs_gt, psnr_flip_vs_gt, psnr_flip_vs_correct])
 
-            save_picture(out_net['x2_hat'], fname, logdir, folder_name='correct')
-            save_picture(out_net_flip['x2_hat'], fname, logdir, folder_name='flip')
-            save_picture(x2, fname, logdir, folder_name='gt')
+            save_fn(out_net['x2_hat'], fname, logdir, folder_name='correct')
+            save_fn(out_net_flip['x2_hat'], fname, logdir, folder_name='flip')
+            save_fn(x2, fname, logdir, folder_name='gt')
 
     csv_file.close()
     print(f'Key bitflip (one random bit) experiment finished. Results saved to {logdir}')

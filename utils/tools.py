@@ -14,9 +14,10 @@ from compressai.optimizers import net_aux_optimizer
 import subprocess
 import torch.distributed as dist
 from pathlib import Path
-from torchvision.utils import save_image
+from torchvision.utils import make_grid
 import kornia
 import zipfile
+from utils.checkpoint import checkpoint_to_cpu
 
 class AverageMeter:
     """Compute running average."""
@@ -140,7 +141,7 @@ def save_checkpoint(state, is_best, filename='checkpoint_best_loss.pth.tar'):
     if is_best:
         if os.path.exists(filename):
             shutil.copy(filename, filename+'.copy') # 做好备份，防止写盘时突然断开导致模型文件损坏
-        torch.save(state, filename)
+        torch.save(checkpoint_to_cpu(state), filename)
         if os.path.exists(filename +".copy"):
             os.remove(filename+".copy")
 
@@ -204,22 +205,33 @@ def remove_module_dict(state_dict):
     return new_state_dict
 
 
-def save_picture(tensor, source_path, target_path, folder_name=None, normalize=False):
+@torch.no_grad()
+def save_picture(tensor, source_path, target_path, folder_name=None, normalize=False,
+                 *, image_format='png', quality=90):
     if normalize:
         tensor = (tensor - tensor.min()) / (tensor.max() - tensor.min())
         tensor = kornia.enhance.equalize(tensor)
         if tensor.shape[1] == 3:
             tensor = kornia.color.rgb_to_grayscale(tensor)
     source_path = Path(source_path)
-    name = source_path.name
-    if folder_name:
-        target_path = Path(target_path) / folder_name
-    else:
-        modality = source_path.parent.name
-        target_path = Path(target_path) / modality
+    target_path = Path(target_path) / (folder_name or source_path.parent.name)
     target_path.mkdir(parents=True, exist_ok=True)
-    save_name = (target_path / name).with_suffix('.png')
-    save_image(tensor.squeeze(dim=0), save_name)
+    path = target_path / source_path.name
+
+    # Match torchvision.save_image's 8-bit rounding without modifying the model output.
+    grid = make_grid(tensor.squeeze(0))
+    pixels = grid.mul(255).add_(0.5).clamp_(0, 255).permute(1, 2, 0).to('cpu', torch.uint8)
+    image = Image.fromarray(pixels.numpy())
+    if image_format == 'png':
+        image.save(path.with_suffix('.png'))
+    elif image_format == 'webp-lossless':
+        image.save(path.with_suffix('.webp'), lossless=True)
+    elif image_format == 'webp':
+        image.save(path.with_suffix('.webp'), quality=quality)
+    elif image_format == 'jpeg':
+        image.save(path.with_suffix('.jpg'), quality=quality, optimize=True)
+    else:
+        raise ValueError(f"Unsupported image format: {image_format}")
 
 def compute_iqa(metric, org: torch.Tensor, rec: torch.Tensor, max_val: int = 255):
     org = (org * max_val).clamp(0, max_val).round() / max_val

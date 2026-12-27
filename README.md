@@ -48,6 +48,10 @@ LLVIP
 --
 ```
 
+## Loading checkpoints
+
+Use `--load-checkpoint` in training or evaluation with any CUDA or Ascend checkpoint produced by this project. No manual conversion or `torch_npu` installation is needed on NVIDIA GPUs. Match `--NM` and `--key-length` to the saved model. To resume with optimizer state, keep the same training mode and omit `--no-optim`. New checkpoints store the model and optimizer tensors on CPU. See [NPU.md](NPU.md) for Ascend commands.
+
 ## Training
 
 Q=1

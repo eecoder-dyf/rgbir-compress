@@ -3,7 +3,11 @@ import sys
 import torch
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
-from utils.tools import *
+from utils.checkpoint import load_checkpoint
+from utils.tools import (
+    RateDistortionLoss_MM, backup_git_repository, configure_optimizers,
+    load_checkpoint_partially, remove_module_dict, save_checkpoint,
+)
 from utils.epoch import train_fsdp_epoch, test_fsdp_epoch
 from utils.config import parse_args
 from dataset.image_mm import ImageFolder_MM
@@ -45,8 +49,8 @@ def main(rank, world_size, args, port):
         run_name += f'_ir_ssim_{args.lmbda[2]}'
     save_checkpoint_name = os.path.join(args.exp_name, run_name, args.save_checkpoint)
     checkpoint = args.load_checkpoint or save_checkpoint_name
-    if args.ir_decoder_only and not os.path.isfile(checkpoint):
-        raise FileNotFoundError(f"IR decoder fine-tuning requires a checkpoint: {checkpoint}")
+    if (args.load_checkpoint or args.ir_decoder_only) and not os.path.isfile(checkpoint):
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
 
     setup(rank, world_size, port)
     if args.seed is not None:
@@ -109,7 +113,7 @@ def main(rank, world_size, args, port):
     if os.path.isfile(checkpoint):
         if rank == 0:
             print("Loading", checkpoint)
-        state = torch.load(checkpoint, map_location="cpu")
+        state = load_checkpoint(checkpoint)
         weights = remove_module_dict(state["state_dict"])
         try:
             net.load_state_dict(weights)
@@ -125,6 +129,10 @@ def main(rank, world_size, args, port):
             if not args.no_optim:
                 if state.get("ir_decoder_only", False) != args.ir_decoder_only:
                     print("Trainable modules changed, starting with fresh optimizer state")
+                elif state.get("optimizer") is None or (
+                    aux_optimizer is not None and state.get("aux_optimizer") is None
+                ):
+                    print("Checkpoint lacks optimizer state, starting with fresh optimizers")
                 else:
                     optimizer.load_state_dict(state["optimizer"])
                     optimizer.param_groups[0]["lr"] = args.learning_rate

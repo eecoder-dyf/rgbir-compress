@@ -1,8 +1,10 @@
-import os
 import sys
+from functools import partial
+from PIL import features
 import torch
 from torch.utils.data import DataLoader
-from utils.tools import *
+from utils.checkpoint import load_checkpoint
+from utils.tools import RateDistortionLoss_MM, remove_module_dict, save_picture
 from utils.epoch import test_epoch_save, key_bitflip_experiment, inference_epoch
 from dataset.image_mm import ImageFolder_MM
 from model.net import Net
@@ -58,6 +60,7 @@ def parse_args(argv):
     parser.add_argument(
         '--load-checkpoint',
         type=str,
+        required=True,
         help='Load checkpoint name'
     )
 
@@ -65,6 +68,19 @@ def parse_args(argv):
         '--visualize',
         action="store_true",
         help='visualize the compression results'
+    )
+
+    parser.add_argument(
+        '--image-format', choices=('png', 'webp-lossless', 'webp', 'jpeg'), default='png',
+        help='Image export format for --visualize and --onebit (default: png)'
+    )
+    parser.add_argument(
+        '--image-quality', type=int, default=90,
+        help='Quality for lossy WebP and JPEG exports (1-100, default: 90)'
+    )
+    parser.add_argument(
+        '--main-only', action='store_true',
+        help='With --visualize, save only visible, infrared and infrared_wrong'
     )
 
     parser.add_argument(
@@ -119,6 +135,12 @@ def parse_args(argv):
 
 
     args = parser.parse_args(argv)
+    if not 1 <= args.image_quality <= 100:
+        parser.error("--image-quality must be between 1 and 100")
+    if args.image_format.startswith('webp') and not features.check('webp'):
+        parser.error("WebP export requires Pillow with WebP support")
+    if args.main_only and not (args.entropy_estimation and args.visualize):
+        parser.error("--main-only requires --entropy-estimation --visualize")
     return args
 
 def regular_test(args):
@@ -128,38 +150,31 @@ def regular_test(args):
     net = Net(N=args.NM[0], M=args.NM[1], key_length=args.key_length)   
     # compute_param_and_flops(net)
     if args.cuda and torch.cuda.is_available():
-        device = 'cuda'
         device_ids = list(range(torch.cuda.device_count()))
         torch.cuda.set_device('cuda:{}'.format(device_ids[0]))
         net = net.cuda(device=device_ids[0])
     else:
-        device = 'cpu'
         print("use cpu to inference")
 
     criterion = RateDistortionLoss_MM(lmbda=args.lmbda[0], lambda2=args.lmbda[1])
-    checkpoint = args.load_checkpoint
-
-    if os.path.exists(checkpoint):
-        print("Loading", checkpoint)
-        checkpoint = torch.load(checkpoint, map_location=device)
-        checkpoint["state_dict"] = remove_module_dict(checkpoint["state_dict"])
-        last_epoch = checkpoint["epoch"]
-        net.load_state_dict(checkpoint["state_dict"])
-    else:
-        print("test the init net")
-        last_epoch = -1
+    print("Loading", args.load_checkpoint)
+    checkpoint = load_checkpoint(args.load_checkpoint)
+    last_epoch = checkpoint["epoch"]
+    net.load_state_dict(remove_module_dict(checkpoint["state_dict"]))
+    del checkpoint
     
     if args.entropy_estimation:
         print("test by entropy estimation")
         logdir = Path(args.load_checkpoint).parent / args.logdir
-        if args.visualize:
-            val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir, metric=args.metric)
+        save_fn = partial(save_picture, image_format=args.image_format, quality=args.image_quality)
+        if args.onebit and not args.visualize:
+            print("Test one bit flip")
+            key_bitflip_experiment(last_epoch, val_loader, net, criterion, args.key_length,
+                                   logdir=logdir, save_fn=save_fn)
         else:
-            if args.onebit:
-                print("Test one bit flip")
-                key_bitflip_experiment(last_epoch, val_loader, net, criterion, args.key_length, logdir=logdir)
-            else:
-                val_loss = test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length, metric=args.metric)
+            test_epoch_save(last_epoch, val_loader, net, criterion, args.key_length,
+                            logdir=logdir if args.visualize else None, metric=args.metric,
+                            save_fn=save_fn, main_only=args.main_only)
     else:
         print("Inference test")
         net.update(force=True)
