@@ -7,7 +7,7 @@ from tqdm import tqdm
 import torch.nn.functional as F
 import numpy as np
 from .tools import *
-from compressai.utils.eval_model.__main__ import compute_metrics
+from compressai.utils.eval_model.__main__ import compute_metrics, psnr
 import time
 import pyiqa
 import torch.distributed as dist
@@ -191,6 +191,13 @@ def test_fsdp_epoch(epoch, dataloader, model, criterion, kl, rank):
     return Loss.avg
 
 
+def _full_image_scores(org, rec, iqa):
+    """Use the same 8-bit PSNR and IQA for all three unpadded image pairs."""
+    org = (org * 255).clamp(0, 255).round()
+    rec = (rec * 255).clamp(0, 255).round()
+    return psnr(org, rec).item(), iqa(org / 255, rec / 255).item()
+
+
 def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric="ms_ssim",
                     *, save_fn=save_picture, main_only=False):
     device = next(model.parameters()).device
@@ -205,8 +212,10 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
     PSNR2 = AverageMeter()
     PSNR2_T = AverageMeter()
     PSNR2_W = AverageMeter()
+    PSNR2_W_FULL = AverageMeter()
     IQA1 = AverageMeter()
     IQA2 = AverageMeter()
+    IQA2_W_FULL = AverageMeter()
     iqa = pyiqa.create_metric(metric, device=device)
     iqa_name = iqa.metric_name
     loop = tqdm(enumerate(dataloader), total=len(dataloader), ncols=100)
@@ -215,9 +224,12 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
 
     if logdir:
         logdir.mkdir(parents=True, exist_ok=True)
-        csv_file = open(logdir / 'result.csv', 'w')
+        csv_file = open(logdir / 'result.csv', 'w', newline='')
         csv_writer = csv.writer(csv_file)
-        csv_writer.writerow(["file_name", "bpp", "psnr1", "psnr2", "psnr2_wrong", "ms-ssim1", "ms-ssim2", "iqa1", "iqa2"])
+        csv_writer.writerow([
+            "file_name", "bpp", "psnr1", "psnr2", "psnr2_wrong", "psnr2_true_masked",
+            "iqa1", "iqa2", "sec_loss", "sec_mse_loss", "psnr2_wrong_full", "iqa2_wrong_full",
+        ])
 
     with torch.no_grad():
         for i, d in loop:
@@ -274,19 +286,19 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
             for k in bpps.keys():
                 bpp_dict[k].update(bpps[k].item())
 
-            metric1 = compute_metrics(x1, out_net['x1_hat'])
-            metric2 = compute_metrics(x2, out_net['x2_hat'])
+            psnr1, iqa1 = _full_image_scores(x1, out_net['x1_hat'], iqa)
+            psnr2, iqa2 = _full_image_scores(x2, out_net['x2_hat'], iqa)
+            psnr2_w_full, iqa2_w_full = _full_image_scores(fake_x2, out_net_wrong['x2_hat'], iqa)
             psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
             psnr2_w = masked_psnr(out_net_wrong['x2_hat'], fake_x2, mask)
-            PSNR1.update(metric1['psnr-rgb'])
-            PSNR2.update(metric2['psnr-rgb'])
+            PSNR1.update(psnr1)
+            PSNR2.update(psnr2)
             PSNR2_T.update(psnr2_t)
             PSNR2_W.update(psnr2_w)
-
-            iqa1 = compute_iqa(metric=iqa, org=x1, rec=out_net['x1_hat'])
-            iqa2 = compute_iqa(metric=iqa, org=x2, rec=out_net['x2_hat'])
+            PSNR2_W_FULL.update(psnr2_w_full)
             IQA1.update(iqa1)
             IQA2.update(iqa2)
+            IQA2_W_FULL.update(iqa2_w_full)
 
             loop.set_description(f"Epoch {epoch}")
 
@@ -295,12 +307,16 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
                 csv_writer.writerow([
                     name,
                     out_criterion['bpp_loss'].item(),
-                    metric1['psnr-rgb'],
-                    metric2['psnr-rgb'],
+                    psnr1,
+                    psnr2,
                     psnr2_w,
                     psnr2_t,
                     iqa1,
-                    iqa2
+                    iqa2,
+                    SEC_Loss.val,
+                    SEC_MSE_Loss.val,
+                    psnr2_w_full,
+                    iqa2_w_full,
                 ])
 
     print(f'Test epoch {epoch}:'
@@ -316,7 +332,9 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
         f'\tPSNR2_T (dB): {PSNR2_T.avg:.4f} |'
         f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
         f'\t{iqa_name}1: {IQA1.avg:.4f} |'
-        f'\t{iqa_name}2: {IQA2.avg:.4f}')
+        f'\t{iqa_name}2: {IQA2.avg:.4f}'
+        f'\nWrong IR vs Fake IR (full image) | PSNR2_W_FULL (dB): {PSNR2_W_FULL.avg:.4f} |'
+        f'\t{iqa_name}2_W_FULL: {IQA2_W_FULL.avg:.6f}')
 
     for k in bpp_dict.keys():
         print(f'{k} bpp: {bpp_dict[k].avg:.4f}', end='\t')
@@ -333,7 +351,9 @@ def test_epoch_save(epoch, dataloader, model, criterion, kl, logdir=None, metric
             IQA1.avg,
             IQA2.avg,
             SEC_Loss.avg,
-            SEC_MSE_Loss.avg
+            SEC_MSE_Loss.avg,
+            PSNR2_W_FULL.avg,
+            IQA2_W_FULL.avg,
         ])
         csv_file.close()
 
@@ -418,8 +438,10 @@ def inference_epoch(epoch, dataloader, model, criterion, metric="ms_ssim"):
     PSNR2 = AverageMeter()
     PSNR2_T = AverageMeter()
     PSNR2_W = AverageMeter()
+    PSNR2_W_FULL = AverageMeter()
     IQA1 = AverageMeter()
     IQA2 = AverageMeter()
+    IQA2_W_FULL = AverageMeter()
     ENC_TIME = AverageMeter()
     DEC_TIME = AverageMeter()
     iqa = pyiqa.create_metric(metric, device=device)
@@ -479,19 +501,19 @@ def inference_epoch(epoch, dataloader, model, criterion, metric="ms_ssim"):
             BPP_Loss.update(bpp_y1 + bpp_y2 + bpp_z1 + bpp_z2)
 
 
-            metric1 = compute_metrics(x1, out_net['x1_hat'])
-            metric2 = compute_metrics(x2, out_net['x2_hat'])
+            psnr1, iqa1 = _full_image_scores(x1, out_net['x1_hat'], iqa)
+            psnr2, iqa2 = _full_image_scores(x2, out_net['x2_hat'], iqa)
+            psnr2_w_full, iqa2_w_full = _full_image_scores(fake_x2, out_net_wrong['x2_hat'], iqa)
             psnr2_t = masked_psnr(out_net['x2_hat'], x2, mask)
             psnr2_w = masked_psnr(out_net_wrong['x2_hat'], fake_x2, mask)
-            PSNR1.update(metric1['psnr-rgb'])
-            PSNR2.update(metric2['psnr-rgb'])
+            PSNR1.update(psnr1)
+            PSNR2.update(psnr2)
             PSNR2_T.update(psnr2_t)
             PSNR2_W.update(psnr2_w)
-
-            iqa1 = compute_iqa(metric=iqa, org=x1, rec=out_net['x1_hat'])
-            iqa2 = compute_iqa(metric=iqa, org=x2, rec=out_net['x2_hat'])
+            PSNR2_W_FULL.update(psnr2_w_full)
             IQA1.update(iqa1)
             IQA2.update(iqa2)
+            IQA2_W_FULL.update(iqa2_w_full)
 
             loop.set_description(f"Epoch {epoch}")
 
@@ -506,6 +528,8 @@ def inference_epoch(epoch, dataloader, model, criterion, metric="ms_ssim"):
         f'\n{iqa_name}: {(IQA1.avg + IQA2.avg) / 2:.4f} |'
         f'\t{iqa_name}1: {IQA1.avg:.4f} |'
         f'\t{iqa_name}2: {IQA2.avg:.4f}'
+        f'\nWrong IR vs Fake IR (full image) | PSNR2_W_FULL (dB): {PSNR2_W_FULL.avg:.4f} |'
+        f'\t{iqa_name}2_W_FULL: {IQA2_W_FULL.avg:.6f}'
         f'\nEnc time (ms): {ENC_TIME.avg:.2f} \t | Dec time (ms): {DEC_TIME.avg:.2f}')
 
     for k in bpp_dict.keys():

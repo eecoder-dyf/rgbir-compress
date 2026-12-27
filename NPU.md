@@ -56,6 +56,16 @@ ASCEND_RT_VISIBLE_DEVICES=0 python run_npu.py eval \
 
 图片和 CSV 默认写入权重同目录下的 `visualize/`。去掉最后两个选项即可实际编码和解码。
 
+真实编解码和熵估计都会将错误密钥解码的 IR 与 `infrared_fake` 做全图比较。将示例中的 `--metric ms_ssim` 换成 `--metric dists`，即可查看以下指标。
+
+| 终端输出 | `result.csv` 列 | 统计范围 |
+| --- | --- | --- |
+| `PSNR2_W` | `psnr2_wrong` | 掩码区域 PSNR |
+| `PSNR2_W_FULL` | `psnr2_wrong_full` | 全图 PSNR |
+| `dists2_W_FULL` | `iqa2_wrong_full` | 全图 DISTS，随 `--metric` 切换 |
+
+全图指标在去除补边后按 8 位像素计算，包含背景。原有的双模态 IQA 均值仍只统计 RGB 和正确密钥 IR。使用 `--entropy-estimation --visualize` 时，CSV 同时记录逐图结果和均值。
+
 ### 减少评估图片占用的空间
 
 GPU 和 NPU 评估都可以在 `--entropy-estimation --visualize` 后追加以下选项。默认仍为每个样本保存 7 张 PNG。

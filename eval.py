@@ -19,7 +19,7 @@ from pathlib import Path
 # CUDA_VISIBLE_DEVICES=0 python eval.py --cuda --entropy-estimation --lambda 0.025 --load-checkpoint ./exp_lep_cheng_NIR_3/lambda_0.025/checkpoint_best_loss.pth.tar --model MMComressionModel
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        add_help=False,
+        description="Evaluate RGB, correct-key IR and wrong-key IR vs. Fake IR on full images.",
     )
     # Common options.
     parser.add_argument(
@@ -116,7 +116,7 @@ def parse_args(argv):
         '--metric',
         type=str,
         default="vif",
-        help='using iqa metric'
+        help='Full-image IQA metric for all three pairs, e.g. dists (default: vif)'
     )
 
     parser.add_argument(
